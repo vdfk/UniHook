@@ -1,0 +1,49 @@
+package com.vdfk.unihook.core
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class AppRegistryTest {
+    private val stable = "com.microsoft.emmx"
+    private val beta = "com.microsoft.emmx.beta"
+    private val dev = "com.microsoft.emmx.dev"
+    @Test fun stableWinsAmongScopedInstalledChannels() {
+        assertEquals(stable, HookApp.EDGE.representative(setOf(stable, beta, dev), setOf(stable, dev)))
+    }
+    @Test fun unscopedStableIsNeverDisplayedOrRestarted() {
+        assertEquals(dev, HookApp.EDGE.representative(setOf(stable, dev), setOf(dev)))
+        assertEquals(listOf(dev), HookApp.EDGE.scopedPackages(setOf(stable, dev), setOf(dev)))
+    }
+    @Test fun absentScopedChannelDoesNotHideInstalledFallback() {
+        assertEquals(beta, HookApp.EDGE.representative(setOf(beta, dev), setOf(stable, beta, dev)))
+        assertNull(HookApp.EDGE.representative(setOf(stable), setOf(dev)))
+    }
+    @Test fun edgeChannelLabelsAreMappedCorrectly() {
+        assertEquals("Stable", HookApp.channelLabel(stable))
+        assertEquals("Beta", HookApp.channelLabel(beta))
+        assertEquals("Dev", HookApp.channelLabel(dev))
+        assertNull(HookApp.channelLabel("com.x8bit.bitwarden"))
+        assertNull(HookApp.channelLabel("com.android.settings"))
+    }
+    @Test fun settingsPackageResolvesToSettingsAppWithWifiDisconnectFeature() {
+        assertEquals(HookApp.SETTINGS, HookApp.forPackage("com.android.settings"))
+        assertEquals(listOf(HookFeature.SETTINGS_WIFI_DISCONNECT), HookApp.SETTINGS.features)
+    }
+    @Test fun systemUiPackageResolvesToSystemUiAppWithSystemUiFeatures() {
+        assertEquals(HookApp.SYSTEM_UI, HookApp.forPackage("com.android.systemui"))
+        assertEquals(
+            listOf(
+                HookFeature.SYSTEM_UI_WIFI_DISCONNECT,
+                HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE,
+            ),
+            HookApp.SYSTEM_UI.features,
+        )
+        assertEquals("允许在控制中心断开 Wi-Fi", HookFeature.SYSTEM_UI_WIFI_DISCONNECT.title)
+        assertEquals("在控制中心快捷弹窗中点击已连接 Wi-Fi 以断开连接", HookFeature.SYSTEM_UI_WIFI_DISCONNECT.description)
+        assertEquals("允许清除焦点通知", HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE.title)
+        assertEquals(
+            "为焦点通知添加可清除状态，点击清除所有消息时一并移除",
+            HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE.description,
+        )
+    }
+}
