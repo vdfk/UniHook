@@ -250,9 +250,8 @@ bool ContentResolverApi::resolve(void *dl_handle, uintptr_t launcher_base,
     return ready_;
 }
 
-bool ContentResolverApi::queryBoolean(const IntentApi &intent_api, const char *authority,
-                                      const char *method, const char *key, bool &out_value) const {
-    if (!ready_ || !intent_api.isReady() || !authority || !method || !key) return false;
+void *ContentResolverApi::callBundle(const char *authority, const char *method) const {
+    if (!ready_ || !authority || !method) return nullptr;
     const uint32_t state = __atomic_load_n(runtime_state_, __ATOMIC_ACQUIRE);
     void *rt = __atomic_load_n(runtime_slot_, __ATOMIC_ACQUIRE);
     if (state != 0u || rt == nullptr) {
@@ -260,7 +259,7 @@ bool ContentResolverApi::queryBoolean(const IntentApi &intent_api, const char *a
         __android_log_print(ANDROID_LOG_WARN, kLogTag,
                             "ContentResolver runtime not ready: state=%u slot=%p", state, rt);
 #endif
-        return false;
+        return nullptr;
     }
 
     void *resolver = resolver_new_(runtime_slot_);
@@ -268,7 +267,7 @@ bool ContentResolverApi::queryBoolean(const IntentApi &intent_api, const char *a
 #ifdef __ANDROID__
         __android_log_print(ANDROID_LOG_WARN, kLogTag, "content_resolver_new returned null");
 #endif
-        return false;
+        return nullptr;
     }
 
     const OptionStrSlice none_arg{1, nullptr, 0};
@@ -285,7 +284,7 @@ bool ContentResolverApi::queryBoolean(const IntentApi &intent_api, const char *a
                             res.err.message.data ? res.err.message.data : "");
 #endif
         DropOwnedRString(res.err.message);
-        return false;
+        return nullptr;
     }
     if ((res.ok.some_tag & 1u) != 0 || !res.ok.bundle) {
 #ifdef __ANDROID__
@@ -293,10 +292,18 @@ bool ContentResolverApi::queryBoolean(const IntentApi &intent_api, const char *a
                             "ContentResolver.call(%s, %s) returned empty bundle (some_tag=%u)",
                             authority, method, static_cast<unsigned>(res.ok.some_tag));
 #endif
-        return false;
+        return nullptr;
     }
-    const bool found = intent_api.readBundleBoolean(res.ok.bundle, key, out_value);
-    intent_api.dropBundle(res.ok.bundle);
+    return res.ok.bundle;
+}
+
+bool ContentResolverApi::queryBoolean(const IntentApi &intent_api, const char *authority,
+                                      const char *method, const char *key, bool &out_value) const {
+    if (!intent_api.isReady() || !key) return false;
+    void *bundle = callBundle(authority, method);
+    if (!bundle) return false;
+    const bool found = intent_api.readBundleBoolean(bundle, key, out_value);
+    intent_api.dropBundle(bundle);
     return found;
 }
 

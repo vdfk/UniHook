@@ -3,6 +3,7 @@
 #include "../core/dart_aot.h"
 #include "../core/elf_resolver.h"
 #include "../core/hyos_runtime.h"
+#include "header_tap_expander.h"
 
 namespace unihook::miuihome {
 
@@ -10,7 +11,8 @@ enum DartHookSlot : size_t {
     kDartSlotMenuDown = 0,
     kDartSlotMenuUp = 1,
     kDartSlotMenuClick = 2,
-    kDartHookCount = 3,
+    kDartSlotHeaderLayout = 3,
+    kDartHookCount = 4,
 };
 
 // Dynamically resolved Dart field offsets needed to identify the Recents App Info MenuItemButton
@@ -44,6 +46,7 @@ struct MiuiHomeProfile {
     native::dart::DartVmAbi dart_abi{};
     native::elf::HookTarget dart_hooks[kDartHookCount]{};
     MenuDartLayout dart_layout{};
+    HeaderExpandLayout header_expand{};
 };
 
 // Resolves all Rust + Dart symbols, offsets, and image identities directly from on-disk ELF/APK paths.

@@ -83,6 +83,42 @@ class DartHeapReader {
         return heap_base_ + loadUnaligned<uint32_t>(object_ptr + tagged_offset);
     }
 
+    // Matches Dart AOT's inline generational write-barrier check:
+    //   ldurb w16, [parent, #-1]
+    //   ldurb w17, [value,  #-1]
+    //   tst   (w17 & (w16 >> 2)), (x28 >> 32)
+    static bool needsWriteBarrier(uintptr_t parent_ptr, uintptr_t value_ptr,
+                                  uint64_t barrier_mask) {
+        const uint8_t p_hdr = loadUnaligned<uint8_t>(parent_ptr - 1);
+        const uint8_t v_hdr = loadUnaligned<uint8_t>(value_ptr - 1);
+        return ((static_cast<uint64_t>(v_hdr) & (static_cast<uint64_t>(p_hdr) >> 2)) &
+                barrier_mask) != 0;
+    }
+
+    static void writeCompressedFieldUnchecked(uintptr_t parent_ptr, uint32_t tagged_offset,
+                                              uintptr_t value_ptr) {
+        const uint32_t compressed = static_cast<uint32_t>(value_ptr);
+        memcpy(reinterpret_cast<void *>(parent_ptr + tagged_offset), &compressed,
+               sizeof(compressed));
+    }
+
+    // Reads a Dart _GrowableList's SMI length (+0xb) and backing _List element at index (+0xf + 4*i).
+    bool readGrowableListLength(uintptr_t list_ptr, uint32_t &out_len) const {
+        if (!isObject(list_ptr)) return false;
+        const uint32_t smi = loadUnaligned<uint32_t>(list_ptr + 0xbu);
+        if ((smi & 1u) != 0) return false;
+        out_len = smi >> 1;
+        return true;
+    }
+
+    uintptr_t readGrowableListElement(uintptr_t list_ptr, uint32_t index) const {
+        uint32_t len = 0;
+        if (!readGrowableListLength(list_ptr, len) || index >= len) return null_object_;
+        const uintptr_t data = readCompressedField(list_ptr, 0xfu);
+        if (!isObject(data)) return null_object_;
+        return readCompressedField(data, 0xfu + index * 4u);
+    }
+
     int64_t readInt64Field(uintptr_t object_ptr, uint32_t tagged_offset) const {
         return loadUnaligned<int64_t>(object_ptr + tagged_offset);
     }

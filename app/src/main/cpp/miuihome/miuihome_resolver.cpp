@@ -199,7 +199,140 @@ bool ResolveDartPart(const ElfImage &elf, MiuiHomeProfile &out, Error &error) {
         }
     }
 
-    const uintptr_t hook_rvas[kDartHookCount] = {menu_rvas[0], menu_rvas[1], click_rva};
+    // 6. Resolve Recents header Listener expansion layout from _TaskWidgetState._buildIcon
+    // and _TaskHeaderWidgetState._buildIconLayout.
+    DartMethod build_icon{elf}, build_icon_layout{elf};
+    if (!ResolveDartMethod(elf, debug, "_TaskWidgetState._buildIcon", build_icon, error, 0, true) ||
+        !ResolveDartMethod(elf, debug, "_TaskHeaderWidgetState._buildIconLayout", build_icon_layout,
+                           error, 0, true)) {
+        return false;
+    }
+    std::set<uintptr_t> list_add_all_rvas;
+    for (const auto &sym : debug.findExact("List.addAll")) {
+        list_add_all_rvas.insert(sym.rva);
+    }
+    if (list_add_all_rvas.empty()) {
+        return Fail(error, "missing List.addAll symbol");
+    }
+
+    // _buildIcon allocates exactly 3 widgets in order: [ValueListenableBuilder, Listener, Semantics].
+    std::vector<uint32_t> icon_allocs;
+    for (size_t i = 0; i < build_icon.count(); ++i) {
+        uintptr_t target = 0;
+        if (aarch64::BranchTarget(build_icon[i], build_icon.symbol.rva + i * 4, target)) {
+            const uint32_t cid = FindAllocationCid(elf, target);
+            if (cid) icon_allocs.push_back(cid);
+        }
+    }
+    if (icon_allocs.size() != 3 || icon_allocs[1] == icon_allocs[2]) {
+        return Fail(error, "_TaskWidgetState._buildIcon unexpected widget alloc count: %zu",
+                    icon_allocs.size());
+    }
+    out.header_expand.listener_cid = icon_allocs[1];
+    out.header_expand.semantics_cid = icon_allocs[2];
+
+    // Locate the unique single-task return path in _buildIconLayout:
+    //   ... bl alloc(row_cid) [innerRow] ... bl alloc(flexible_cid) ... bl List.addAll
+    //   ... bl alloc(row_cid) [outerRow] ; <>=4 straight-line insns> ;
+    //   ldur x1, [x29, #list_slot] ; stur w1, [x0, #0xb] ; mov x15, x29 ; ldp x29, x30, [x15], #16 ; ret
+    struct HeaderSite {
+        uintptr_t hook_rva = 0;
+        uint32_t row_cid = 0;
+        uint32_t flexible_cid = 0;
+        int32_t list_stack_offset = 0;
+    };
+    std::vector<HeaderSite> header_sites;
+    for (size_t i = 24; i < build_icon_layout.count(); ++i) {
+        if (build_icon_layout[i] != 0xd65f03c0u) continue; // ret
+        if (build_icon_layout[i - 1] != 0xa8c179fdu || build_icon_layout[i - 2] != 0xaa1d03efu) {
+            continue;
+        }
+        int child_off = 0, list_slot = 0;
+        if (!aarch64::Unscaled(build_icon_layout[i - 3], kSturW, 1, 0, child_off) ||
+            child_off != 0xb ||
+            !aarch64::Unscaled(build_icon_layout[i - 4], kLdurX, 1, 29, list_slot) ||
+            list_slot >= 0) {
+            continue;
+        }
+        // Walk back to the outerRow allocation stub; require >= 4 straight-line non-branch insns.
+        size_t outer_bl = 0;
+        uint32_t row_cid = 0;
+        bool straight_line = true;
+        for (size_t j = i - 5; j + 32 > i && j > 0; --j) {
+            const uint32_t w = build_icon_layout[j];
+            uintptr_t tgt = 0;
+            if (aarch64::BranchTarget(w, build_icon_layout.symbol.rva + j * 4, tgt)) {
+                row_cid = FindAllocationCid(elf, tgt);
+                if (row_cid) outer_bl = j;
+                break;
+            }
+            // Reject conditional branches / cbz / tbz / indirect branches inside the patch window.
+            if ((w & 0xfe000000u) == 0x54000000u || (w & 0x7e000000u) == 0x34000000u ||
+                (w & 0x7e000000u) == 0x36000000u || (w & 0xfe000000u) == 0xd6000000u) {
+                straight_line = false;
+                break;
+            }
+        }
+        if (!outer_bl || !row_cid || !straight_line || (i - 4) - (outer_bl + 1) < 4) continue;
+
+        // Single-task branch calls List.addAll shortly before outerRow allocation.
+        bool has_add_all = false;
+        size_t add_all_idx = 0;
+        for (size_t j = outer_bl - 1; j + 16 >= outer_bl && j > 0; --j) {
+            uintptr_t tgt = 0;
+            if (aarch64::BranchTarget(build_icon_layout[j], build_icon_layout.symbol.rva + j * 4,
+                                      tgt) &&
+                list_add_all_rvas.count(tgt)) {
+                has_add_all = true;
+                add_all_idx = j;
+                break;
+            }
+        }
+        if (!has_add_all) continue;
+
+        // Verify preceding innerRow (same row_cid) followed by Flexible allocation.
+        uint32_t flex_cid = 0;
+        bool saw_inner_row = false;
+        for (size_t j = add_all_idx; j + 120 >= add_all_idx && j > 0; --j) {
+            uintptr_t tgt = 0;
+            if (!aarch64::BranchTarget(build_icon_layout[j], build_icon_layout.symbol.rva + j * 4,
+                                       tgt)) {
+                continue;
+            }
+            const uint32_t cid = FindAllocationCid(elf, tgt);
+            if (!cid) continue;
+            if (!flex_cid && cid != row_cid) {
+                // Check Flexible.flex = 1 store right after allocation (stur x?, [x0, #0x13]).
+                for (size_t k = j + 1; k < std::min(j + 8, add_all_idx); ++k) {
+                    int flex_off = 0;
+                    if ((build_icon_layout[k] & 0xffe00fe0u) == 0xf8000000u) {
+                        flex_off = static_cast<int>((build_icon_layout[k] >> 12) & 0x1ffu);
+                        if (flex_off == 0x13) {
+                            flex_cid = cid;
+                            break;
+                        }
+                    }
+                }
+            } else if (flex_cid && cid == row_cid) {
+                saw_inner_row = true;
+                break;
+            }
+        }
+        if (!flex_cid || !saw_inner_row) continue;
+
+        header_sites.push_back({build_icon_layout.symbol.rva + (outer_bl + 1) * 4, row_cid, flex_cid,
+                                static_cast<int32_t>(list_slot)});
+    }
+    if (header_sites.size() != 1) {
+        return Fail(error, "_buildIconLayout single-task site: expected 1 candidate, found %zu",
+                    header_sites.size());
+    }
+    out.header_expand.row_cid = header_sites[0].row_cid;
+    out.header_expand.flexible_cid = header_sites[0].flexible_cid;
+    out.header_expand.list_stack_offset = header_sites[0].list_stack_offset;
+
+    const uintptr_t hook_rvas[kDartHookCount] = {menu_rvas[0], menu_rvas[1], click_rva,
+                                                 header_sites[0].hook_rva};
     std::set<uintptr_t> unique_rvas;
     for (size_t i = 0; i < kDartHookCount; ++i) {
         if (!elf.capturePrefix(hook_rvas[i], out.dart_hooks[i], error)) return false;

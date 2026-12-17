@@ -19,10 +19,11 @@
 #include <unistd.h>
 
 extern "C" {
-__attribute__((visibility("hidden"))) void *unihook_dart_originals[3]{};
+__attribute__((visibility("hidden"))) void *unihook_dart_originals[4]{};
 void UniHookDartSlot0();
 void UniHookDartSlot1();
 void UniHookDartSlot2();
+void UniHookDartSlot3();
 }
 
 namespace unihook::miuihome {
@@ -34,7 +35,9 @@ constexpr char kLauncherLib[] = "libapp_launcher.so";
 constexpr char kDartLib[] = "libapp.so";
 constexpr char kConfigAuthority[] = "com.vdfk.unihook.native_config";
 constexpr char kConfigMethod[] = "get_features";
-constexpr char kFeatureKey[] = "miui_home_open_aosp_settings";
+constexpr char kOpenAospFeatureKey[] = "miui_home_open_aosp_settings";
+constexpr char kHeaderExpandFeatureKey[] = "miui_home_expand_header_settings_tap";
+constexpr int64_t kConfigRefreshDebounceMs = 1000;
 constexpr char kSettingsPkg[] = "com.android.settings";
 constexpr char kSubSettingsCls[] = "com.android.settings.SubSettings";
 constexpr char kShowFragmentExtra[] = ":settings:show_fragment";
@@ -73,11 +76,15 @@ std::atomic<pid_t> g_worker_pid{0};
 std::atomic<void *> g_launcher_handle{nullptr};
 std::atomic<int> g_event_fd{-1};
 
-// Cross-thread atomic touch & firing state.
+// Cross-thread atomic touch, feature flag & firing state.
 std::atomic<uint64_t> g_touch_epoch{0};
 std::atomic<uint64_t> g_cancelled_touch_epoch{0};
 std::atomic<uint64_t> g_enabled_generation{0};
 std::atomic<uint64_t> g_fired_generation{0};
+std::atomic<bool> g_open_aosp_enabled{false};
+std::atomic<bool> g_header_expand_enabled{false};
+std::atomic<bool> g_config_refresh_requested{true};
+std::atomic<int64_t> g_last_config_refresh_ms{0};
 
 // Owning Dart UI thread state (only accessed on owning Dart thread).
 std::atomic<uintptr_t> g_owner_thread{0};
@@ -185,6 +192,11 @@ uint64_t OnDispatchPointerMotionEvent(void *engine, void *motion_event, void *ar
             if (res.cancelled_current) {
                 g_cancelled_touch_epoch.store(res.epoch, std::memory_order_release);
             }
+            const int64_t now_ms = NowMonotonicMs();
+            const int64_t last_ms = g_last_config_refresh_ms.load(std::memory_order_acquire);
+            if (now_ms - last_ms >= kConfigRefreshDebounceMs) {
+                g_config_refresh_requested.store(true, std::memory_order_release);
+            }
             WakeWorker();
         } else if (res.cancelled_current) {
             g_cancelled_touch_epoch.store(res.epoch, std::memory_order_release);
@@ -227,6 +239,22 @@ void FireAospAppInfo(const MenuTaskInfo &task) {
     }
 }
 
+bool RefreshFeatureFlags() {
+    void *bundle = g_resolver_api.callBundle(kConfigAuthority, kConfigMethod);
+    if (!bundle) return false;
+    bool open_aosp = false;
+    bool header_expand = false;
+    if (g_intent_api.readBundleBoolean(bundle, kOpenAospFeatureKey, open_aosp)) {
+        g_open_aosp_enabled.store(open_aosp, std::memory_order_release);
+    }
+    if (g_intent_api.readBundleBoolean(bundle, kHeaderExpandFeatureKey, header_expand)) {
+        g_header_expand_enabled.store(header_expand, std::memory_order_release);
+    }
+    g_intent_api.dropBundle(bundle);
+    g_last_config_refresh_ms.store(NowMonotonicMs(), std::memory_order_release);
+    return true;
+}
+
 bool InstallHooks(const native::LoadedLibraryInfo &launcher,
                   const native::LoadedLibraryInfo &dart) {
     MiuiHomeProfile candidate{};
@@ -258,7 +286,7 @@ bool InstallHooks(const native::LoadedLibraryInfo &launcher,
     g_launcher_base = launcher.base;
     g_dart_base = dart.base;
 
-    const native::InlineHookSpec specs[4] = {
+    const native::InlineHookSpec specs[5] = {
         {reinterpret_cast<void *>(launcher.base + candidate.dispatch_motion.rva),
          reinterpret_cast<void *>(OnDispatchPointerMotionEvent),
          reinterpret_cast<void **>(&g_original_dispatch_motion)},
@@ -268,17 +296,21 @@ bool InstallHooks(const native::LoadedLibraryInfo &launcher,
          reinterpret_cast<void *>(UniHookDartSlot1), &unihook_dart_originals[kDartSlotMenuUp]},
         {reinterpret_cast<void *>(dart.base + candidate.dart_hooks[kDartSlotMenuClick].rva),
          reinterpret_cast<void *>(UniHookDartSlot2), &unihook_dart_originals[kDartSlotMenuClick]},
+        {reinterpret_cast<void *>(dart.base + candidate.dart_hooks[kDartSlotHeaderLayout].rva),
+         reinterpret_cast<void *>(UniHookDartSlot3), &unihook_dart_originals[kDartSlotHeaderLayout]},
     };
-    if (!native::NativeHookBackend::InstallGroup(specs, 4)) {
+    if (!native::NativeHookBackend::InstallGroup(specs, 5)) {
         __android_log_print(ANDROID_LOG_ERROR, kTag, "inline hook installation failed");
         return false;
     }
 
-    __android_log_print(ANDROID_LOG_INFO, kTag,
-                        "MiuiHome native hooks ready: launcher=%p dart=%p menu_cid=%u str_cid=%u",
-                        reinterpret_cast<void *>(launcher.base),
-                        reinterpret_cast<void *>(dart.base), candidate.dart_layout.menu_state_cid,
-                        candidate.dart_abi.one_byte_string_cid);
+    __android_log_print(
+        ANDROID_LOG_INFO, kTag,
+        "MiuiHome native hooks ready: launcher=%p dart=%p menu_cid=%u str_cid=%u hdr_cids=(%u,%u,%u,%u)",
+        reinterpret_cast<void *>(launcher.base), reinterpret_cast<void *>(dart.base),
+        candidate.dart_layout.menu_state_cid, candidate.dart_abi.one_byte_string_cid,
+        candidate.header_expand.row_cid, candidate.header_expand.flexible_cid,
+        candidate.header_expand.semantics_cid, candidate.header_expand.listener_cid);
     return true;
 }
 
@@ -310,11 +342,25 @@ void *WorkerThread(void *) {
     if (fd < 0) return nullptr;
     g_event_fd.store(fd, std::memory_order_release);
 
+    // Prime feature flags once HyperOS Runtime is ready so header expansion works on first Recents open.
+    for (unsigned attempt = 0; attempt < 100; ++attempt) {
+        if (RefreshFeatureFlags()) {
+            g_config_refresh_requested.store(false, std::memory_order_release);
+            break;
+        }
+        timespec pause{0, 50 * 1000 * 1000};
+        nanosleep(&pause, nullptr);
+    }
+
     bool hold_active = false;
     WorkerEvent pending_hold{};
     uint64_t last_fired_gen = 0;
 
     while (g_worker_pid.load(std::memory_order_acquire) == getpid()) {
+        if (g_config_refresh_requested.exchange(false, std::memory_order_acq_rel)) {
+            RefreshFeatureFlags();
+        }
+
         if (g_queue_overflow.exchange(false, std::memory_order_acq_rel)) {
             hold_active = false;
             g_read_idx.store(g_write_idx.load(std::memory_order_acquire),
@@ -326,10 +372,8 @@ void *WorkerThread(void *) {
             switch (ev.kind) {
             case EventKind::MenuBegin: {
                 hold_active = false;
-                bool enabled = false;
-                if (g_resolver_api.queryBoolean(g_intent_api, kConfigAuthority, kConfigMethod,
-                                                kFeatureKey, enabled) &&
-                    enabled) {
+                if (RefreshFeatureFlags() &&
+                    g_open_aosp_enabled.load(std::memory_order_acquire)) {
                     g_enabled_generation.store(ev.generation, std::memory_order_release);
                     pending_hold = ev;
                     hold_active = true;
@@ -420,11 +464,16 @@ void AfterFork() {
     g_cancelled_touch_epoch.store(0, std::memory_order_release);
     g_enabled_generation.store(0, std::memory_order_release);
     g_fired_generation.store(0, std::memory_order_release);
+    g_open_aosp_enabled.store(false, std::memory_order_release);
+    g_header_expand_enabled.store(false, std::memory_order_release);
+    g_config_refresh_requested.store(true, std::memory_order_release);
+    g_last_config_refresh_ms.store(0, std::memory_order_release);
     g_ui_hold.cancel();
     g_motion_guard.reset();
 }
 
 } // namespace
+
 } // namespace unihook::miuihome
 
 // Called synchronously from core/dart_observer.S with all registers preserved.
@@ -437,6 +486,15 @@ UniHookObserveDart(const uint64_t *regs, uint32_t slot) {
     const uintptr_t thread = static_cast<uintptr_t>(regs[26]);
     const uintptr_t heap = static_cast<uintptr_t>(regs[28]) << 32;
     const uintptr_t null_obj = static_cast<uintptr_t>(regs[22]);
+
+    if (slot == kDartSlotHeaderLayout) {
+        if (!g_header_expand_enabled.load(std::memory_order_acquire)) return 0;
+        const DartHeapReader reader{heap, null_obj, g_profile.dart_abi};
+        const uint64_t barrier_mask = regs[28] >> 32;
+        TryExpandTaskHeaderListener(reader, static_cast<uintptr_t>(regs[29]), barrier_mask,
+                                    g_profile.header_expand);
+        return 0;
+    }
 
     uintptr_t owner = g_owner_thread.load(std::memory_order_acquire);
     if (owner == 0) {

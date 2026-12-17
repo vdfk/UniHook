@@ -239,7 +239,8 @@ private fun featureIcon(feature: HookFeature): ImageVector = when (feature) {
     HookFeature.SETTINGS_WIFI_DISCONNECT -> Icons.Rounded.WifiOff
     HookFeature.SYSTEM_UI_WIFI_DISCONNECT -> Icons.Rounded.WifiOff
     HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE -> Icons.Rounded.DeleteSweep
-    HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS -> Icons.Rounded.SettingsApplications
+    HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
+    HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP -> Icons.Rounded.SettingsApplications
 }
 
 private fun quickActionIcon(action: AppQuickAction): ImageVector = when (action) {

@@ -160,6 +160,10 @@ class ContentResolverApi {
     bool resolve(void *dl_handle, uintptr_t launcher_base, const RuntimeLayout &layout);
     bool isReady() const { return ready_; }
 
+    // Calls ContentProvider.call(authority, method, null, null) and returns the owned Bundle*
+    // (caller must drop via intent_api.dropBundle), or nullptr on failure.
+    void *callBundle(const char *authority, const char *method) const;
+
     // Calls ContentProvider.call(authority, method, null, null) and reads a boolean extra.
     // Returns false if runtime is uninitialized, call fails, or key is absent.
     bool queryBoolean(const IntentApi &intent_api, const char *authority, const char *method,

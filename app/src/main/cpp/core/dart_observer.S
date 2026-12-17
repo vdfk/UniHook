@@ -120,5 +120,6 @@
     unihook_dart_observer UniHookDartSlot0, 0, 0
     unihook_dart_observer UniHookDartSlot1, 1, 0
     unihook_dart_observer UniHookDartSlot2, 2, 1
+    unihook_dart_observer UniHookDartSlot3, 3, 0
 
     .section .note.GNU-stack,"",%progbits

@@ -36,6 +36,11 @@ enum class HookFeature(
         title = "打开原生设置",
         description = "长按最近任务卡片二级菜单的设置按钮打开原生设置",
     ),
+    MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP(
+        key = "miui_home_expand_header_settings_tap",
+        title = "点击应用名打开设置",
+        description = "点击最近任务卡片上方的应用名进入应用详情页",
+    ),
 }
 
 enum class AppQuickAction(val title: String) {
@@ -75,7 +80,10 @@ enum class HookApp(
     MIUI_HOME(
         defaultName = "系统桌面",
         packages = listOf("com.miui.home"),
-        features = listOf(HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS),
+        features = listOf(
+            HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
+            HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP,
+        ),
     );
 
     fun scopedPackages(installed: Set<String>, scope: Set<String>): List<String> =

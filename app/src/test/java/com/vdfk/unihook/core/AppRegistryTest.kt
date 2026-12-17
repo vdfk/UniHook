@@ -48,11 +48,22 @@ class AppRegistryTest {
     }
     @Test fun miuiHomePackageResolvesToMiuiHomeAppWithOpenAospSettingsFeature() {
         assertEquals(HookApp.MIUI_HOME, HookApp.forPackage("com.miui.home"))
-        assertEquals(listOf(HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS), HookApp.MIUI_HOME.features)
+        assertEquals(
+            listOf(
+                HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
+                HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP,
+            ),
+            HookApp.MIUI_HOME.features,
+        )
         assertEquals("打开原生设置", HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS.title)
         assertEquals(
             "长按最近任务卡片二级菜单的设置按钮打开原生设置",
             HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS.description,
+        )
+        assertEquals("点击应用名打开设置", HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP.title)
+        assertEquals(
+            "点击最近任务卡片上方的应用名进入应用详情页",
+            HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP.description,
         )
         assertNull(HookApp.channelLabel("com.miui.home"))
     }
