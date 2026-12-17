@@ -11,6 +11,12 @@ class RootActionsTest {
         assertFalse(command.contains("am force-stop"))
     }
 
+    @Test fun persistentMiuiHomeUsesKillInsteadOfForceStop() {
+        val command = RootActions.buildRestartCommand("com.miui.home", 0)
+        assertTrue(command.contains("kill \$(pidof 'com.miui.home')"))
+        assertFalse(command.contains("am force-stop"))
+    }
+
     @Test fun regularPackagesKeepUsingForceStop() {
         val command = RootActions.buildRestartCommand("com.android.settings", 0)
         assertTrue(command.contains("am force-stop --user 0 'com.android.settings'"))

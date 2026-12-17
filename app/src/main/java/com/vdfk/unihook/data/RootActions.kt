@@ -74,7 +74,7 @@ class RootActions(context: Context, private val repository: UniHookRepository) {
     internal companion object {
         const val MARKER_STOPPED = "__UNIHOOK_STOPPED__"
         const val MARKER_NOT_RUNNING = "__UNIHOOK_NOT_RUNNING__"
-        private val PERSISTENT_PACKAGES = setOf("com.android.systemui")
+        private val PERSISTENT_PACKAGES = setOf("com.android.systemui", "com.miui.home")
 
         fun buildRestartCommand(packageName: String, userId: Int): String {
             val quoted = "'" + packageName.replace("'", "'\\''") + "'"

@@ -1,0 +1,262 @@
+#include "miuihome_resolver.h"
+
+#include <set>
+#include <string.h>
+#include <utility>
+#include <vector>
+
+namespace unihook::miuihome {
+namespace {
+
+using namespace unihook::native::elf;
+using namespace unihook::native::dart;
+using namespace unihook::native::hyos;
+
+bool ResolveUniqueValue(const std::set<uintptr_t> &values, uintptr_t &out, Error &error,
+                        const char *label) {
+    if (values.size() != 1) {
+        return Fail(error, "%s: expected 1 candidate, found %zu", label, values.size());
+    }
+    out = *values.begin();
+    return true;
+}
+
+bool ResolveLauncherPart(const ElfImage &elf, MiuiHomeProfile &out, Error &error) {
+    MiniDebugTable debug;
+    if (!debug.parse(elf, error)) return false;
+    if (!ResolveRuntimeLayout(elf, debug, out.runtime, error)) return false;
+
+    // Resolve Engine::dispatch_pointer_motion_event for slide/cancel detection.
+    Symbol dispatch_sym{};
+    if (!debug.findUniqueByParts(
+            {"24hyper_os_flutter_backend", "6Engine29dispatch_pointer_motion_event"}, dispatch_sym,
+            error, "Engine::dispatch_pointer_motion_event")) {
+        return false;
+    }
+    if (!aarch64::FunctionCallsImport(elf, dispatch_sym, "input_MotionEvent_getActionMasked")) {
+        return Fail(error, "Engine::dispatch_pointer_motion_event missing MotionEvent import call");
+    }
+    if (!elf.capturePrefix(dispatch_sym.rva, out.dispatch_motion, error)) return false;
+    return elf.computeIdentity(out.launcher_identity, error);
+}
+
+bool ResolveDartPart(const ElfImage &elf, MiuiHomeProfile &out, Error &error) {
+    MiniDebugTable debug;
+    if (!debug.parse(elf, error)) return false;
+    if (!ResolveDartVmAbi(elf, debug, out.dart_abi, error)) return false;
+
+    MenuDartLayout &d = out.dart_layout;
+    DartMethod create{elf}, info{elf}, model_key{elf}, key_hash{elf}, package_fn{elf},
+        menu_build{elf};
+    if (!ResolveDartMethod(elf, debug, "MenuItemButton.createState", create, error, 0, true) ||
+        !ResolveDartMethod(elf, debug, "RecentsViewController.itemShowApplicationInfo", info, error,
+                           0, true) ||
+        !ResolveDartMethod(elf, debug, "TaskCardModel.key", model_key, error) ||
+        !ResolveDartMethod(elf, debug, "TaskKey.hashCode", key_hash, error) ||
+        !ResolveDartMethod(elf, debug, "getPackageName", package_fn, error) ||
+        !ResolveDartMethod(elf, debug, "_MenuItemButtonState.build", menu_build, error, 0, true)) {
+        return false;
+    }
+
+    // 1. Resolve _MenuItemButtonState class ID and initialized field offsets from createState().
+    std::set<uintptr_t> state_cids, init_fields;
+    for (size_t i = 0; i < create.count(); ++i) {
+        uintptr_t target = 0;
+        if (aarch64::BranchTarget(create[i], create.symbol.rva + i * 4, target)) {
+            const uint32_t cid = FindAllocationCid(elf, target);
+            if (cid) state_cids.insert(cid);
+        }
+        int field = 0;
+        if (aarch64::Unscaled(create[i], kSturW, 1, 0, field) && field > 0) {
+            init_fields.insert(static_cast<uintptr_t>(field));
+        }
+    }
+    uintptr_t tmp = 0;
+    if (!ResolveUniqueValue(state_cids, tmp, error, "MenuItemButton State CID")) return false;
+    d.menu_state_cid = static_cast<uint32_t>(tmp);
+
+    // 2. Disambiguate RecentsGlassPressLightMixin.glassPressLightDown / Up for MenuItemButton.
+    const char *const kMenuNames[2] = {
+        "RecentsGlassPressLightMixin.glassPressLightDown",
+        "RecentsGlassPressLightMixin.glassPressLightUp",
+    };
+    uintptr_t menu_rvas[2]{};
+    for (size_t role = 0; role < 2; ++role) {
+        std::set<uintptr_t> methods;
+        for (const auto &sym : debug.findExact(kMenuNames[role])) {
+            DartMethod m{elf, sym};
+            if (!m.valid() || !m.hasStandardFrame()) continue;
+            for (size_t i = 2; i < m.count(); ++i) {
+                int field = 0;
+                if (aarch64::Unscaled(m[i], kLdurW, 0, 1, field)) {
+                    if (field > 0 && init_fields.count(static_cast<uintptr_t>(field))) {
+                        methods.insert(sym.rva);
+                    }
+                    break;
+                }
+            }
+        }
+        if (!ResolveUniqueValue(methods, menu_rvas[role], error, kMenuNames[role])) return false;
+    }
+
+    // 3. Extract _MenuItemButtonState.widget and MenuItemButton.onPressed from _MenuItemButtonState.build.
+    if (!FindUniqueTaggedOffset(menu_build, kLdurW, 3, 2, d.menu_widget, error,
+                                "MenuItemButton State.widget")) {
+        return false;
+    }
+    std::set<uintptr_t> on_pressed_offsets;
+    for (size_t i = 0; i + 5 <= menu_build.count(); ++i) {
+        int field = 0;
+        if (aarch64::Unscaled(menu_build[i], kLdurW, 2, 1, field) && field > 0 &&
+            menu_build[i + 1] == 0x8b1c8042u && menu_build[i + 2] == 0xaa0203e6u &&
+            (menu_build[i + 3] & 0xfc000000u) == 0x14000000u && menu_build[i + 4] == 0xaa1603e6u) {
+            on_pressed_offsets.insert(static_cast<uintptr_t>(field));
+        }
+    }
+    if (!ResolveUniqueValue(on_pressed_offsets, tmp, error, "MenuItemButton.onPressed")) {
+        return false;
+    }
+    d.menu_on_pressed = static_cast<uint32_t>(tmp);
+
+    // 4. Find the unique void closure invoking RecentsViewController.itemShowApplicationInfo.
+    std::set<uintptr_t> closures;
+    for (const auto &seg : elf.loads) {
+        if (!(seg.p_flags & PF_X)) continue;
+        for (size_t off = 48; off + 16 <= seg.p_filesz; off += 4) {
+            const uintptr_t pc = seg.p_vaddr + off;
+            uintptr_t target = 0;
+            if (!aarch64::BranchTarget(elf.instruction(pc), pc, target) ||
+                target != info.symbol.rva) {
+                continue;
+            }
+            DartMethod m{elf, {{}, pc - 48, 64, STT_FUNC}};
+            uint32_t stack = 0;
+            int a = 0, b = 0, c = 0;
+            if (m.hasStandardFrame() && aarch64::Ldr64(m[2], 0, 29, stack) && stack == 16 &&
+                aarch64::Unscaled(m[3], kLdurW, 1, 0, a) && m[4] == 0x8b1c8021u &&
+                aarch64::Unscaled(m[5], kLdurW, 0, 1, b) && m[6] == 0x8b1c8000u &&
+                aarch64::Unscaled(m[7], kLdurW, 1, 0, c) && m[8] == 0x8b1c8021u &&
+                m[15] == 0xd65f03c0u && a > 0 && b > 0 && c > 0) {
+                closures.insert(m.symbol.rva);
+                d.closure_context = static_cast<uint32_t>(a);
+                d.context_state = static_cast<uint32_t>(b);
+                d.state_controller = static_cast<uint32_t>(c);
+            }
+        }
+    }
+    uintptr_t click_rva = 0;
+    if (!ResolveUniqueValue(closures, click_rva, error, "itemShowApplicationInfo void closure")) {
+        return false;
+    }
+
+    // 5. Resolve controller -> TaskCardModel -> TaskInfo -> TaskKey -> packageName/userId offsets.
+    std::set<uintptr_t> controller_task_offsets;
+    for (size_t i = 0; i + 1 < info.count(); ++i) {
+        if ((info[i] & 0xffe0001fu) == 0xd2800011u && info[i + 1] == 0xb8716820u) {
+            controller_task_offsets.insert((info[i] >> 5) & 0xffffu);
+        }
+    }
+    if (!ResolveUniqueValue(controller_task_offsets, tmp, error, "controller.task")) return false;
+    d.controller_task = static_cast<uint32_t>(tmp);
+
+    if (!FindUniqueTaggedOffset(model_key, kLdurW, 3, 1, d.model_info, error, "model.info") ||
+        !FindUniqueTaggedOffset(model_key, kLdurW, 0, 1, d.info_key, error, "info.key") ||
+        !FindUniqueTaggedOffset(key_hash, kLdurX, 2, 0, d.task_id, error, "task.id", 8) ||
+        !FindUniqueTaggedOffset(key_hash, kLdurX, 4, 0, d.user_id, error, "task.user", 8) ||
+        !FindUniqueTaggedOffset(package_fn, kLdurW, 3, 2, d.key_intent, error, "key.intent") ||
+        !FindUniqueTaggedOffset(package_fn, kLdurW, 4, 2, d.component_package, error,
+                                "component.package") ||
+        !FindUniqueTaggedOffset(package_fn, kLdurW, 1, 4, d.top_package, error,
+                                "topActivity.package") ||
+        !FindUniqueTaggedOffset(package_fn, kLdurW, 4, 1, d.info_top_activity, error,
+                                "info.topActivity")) {
+        return false;
+    }
+
+    std::vector<std::pair<size_t, int>> intent_reads;
+    for (size_t i = 0; i < package_fn.count(); ++i) {
+        int val = 0;
+        if (aarch64::Unscaled(package_fn[i], kLdurW, 2, 3, val)) {
+            intent_reads.emplace_back(i, val);
+        }
+    }
+    if (intent_reads.size() != 2 || package_fn[intent_reads[0].first + 2] != 0x6b16005fu ||
+        intent_reads[1].first < 2 || package_fn[intent_reads[1].first - 2] != 0xaa1603e2u) {
+        return Fail(error, "Intent component/package fallback chain changed");
+    }
+    d.intent_component = static_cast<uint32_t>(intent_reads[0].second);
+    d.intent_package = static_cast<uint32_t>(intent_reads[1].second);
+
+    const uint32_t fields[] = {
+        d.menu_widget,       d.menu_on_pressed, d.closure_context,  d.context_state,
+        d.state_controller,  d.controller_task, d.model_info,       d.info_key,
+        d.task_id,           d.user_id,         d.key_intent,       d.intent_component,
+        d.intent_package,    d.component_package, d.info_top_activity, d.top_package,
+    };
+    for (const uint32_t field : fields) {
+        if (field > 4095 || (field % 4) != 3) {
+            return Fail(error, "unsupported tagged Dart field offset: %u", field);
+        }
+    }
+
+    const uintptr_t hook_rvas[kDartHookCount] = {menu_rvas[0], menu_rvas[1], click_rva};
+    std::set<uintptr_t> unique_rvas;
+    for (size_t i = 0; i < kDartHookCount; ++i) {
+        if (!elf.capturePrefix(hook_rvas[i], out.dart_hooks[i], error)) return false;
+        unique_rvas.insert(hook_rvas[i]);
+    }
+    if (unique_rvas.size() != kDartHookCount) {
+        return Fail(error, "duplicate Dart hook target addresses");
+    }
+
+    return elf.computeIdentity(out.dart_identity, error);
+}
+
+} // namespace
+
+bool ResolveMiuiHomeProfile(const char *launcher_path, const char *dart_path,
+                            MiuiHomeProfile &out, Error &error) {
+    out = {};
+    if (!launcher_path || !dart_path) {
+        return Fail(error, "null library path");
+    }
+
+    MappedFile launcher_file;
+    ElfImage launcher_elf;
+    if (!launcher_file.open(launcher_path, error) ||
+        !launcher_elf.parse(launcher_file.bytes(), error) ||
+        !ResolveLauncherPart(launcher_elf, out, error)) {
+        return false;
+    }
+
+    MappedFile dart_file;
+    ElfImage dart_elf;
+    if (!dart_file.open(dart_path, error) || !dart_elf.parse(dart_file.bytes(), error) ||
+        !ResolveDartPart(dart_elf, out, error)) {
+        return false;
+    }
+
+    return true;
+}
+
+bool ValidateLoadedMiuiHomeProfile(const MiuiHomeProfile &profile,
+                                   const LoadedImage &loaded_launcher,
+                                   const LoadedImage &loaded_dart, Error &error) {
+    if (!ValidateLoadedImage(profile.launcher_identity, loaded_launcher, error) ||
+        !ValidateHookTarget(profile.launcher_identity, loaded_launcher.base,
+                            profile.dispatch_motion, error) ||
+        !ValidateLoadedRuntimeLayout(profile.launcher_identity, loaded_launcher.base,
+                                     profile.runtime, error)) {
+        return false;
+    }
+    if (!ValidateLoadedImage(profile.dart_identity, loaded_dart, error)) return false;
+    for (size_t i = 0; i < kDartHookCount; ++i) {
+        if (!ValidateHookTarget(profile.dart_identity, loaded_dart.base, profile.dart_hooks[i],
+                                error)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace unihook::miuihome

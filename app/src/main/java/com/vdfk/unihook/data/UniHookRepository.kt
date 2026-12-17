@@ -3,6 +3,7 @@ package com.vdfk.unihook.data
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import com.vdfk.unihook.config.NativeConfigStore
 import com.vdfk.unihook.core.HookApp
 import com.vdfk.unihook.core.HookFeature
 import io.github.libxposed.service.XposedService
@@ -197,6 +198,7 @@ class UniHookRepository(context: Context) {
                 if (remote) {
                     val preferences = active.getRemotePreferences(HookApp.PREFERENCES)
                     features = HookFeature.entries.associate { it.key to preferences.getBoolean(it.key, false) }
+                    NativeConfigStore.sync(appContext, features)
                 } else {
                     error = "当前框架未提供远程配置，请更新 LSPosed"
                 }
@@ -248,6 +250,7 @@ class UniHookRepository(context: Context) {
                 error("保存功能开关失败，请检查 LSPosed 连接")
             }
             val updated = HookFeature.entries.associate { it.key to preferences.getBoolean(it.key, false) }
+            NativeConfigStore.sync(appContext, updated)
             mutable.update { it.copy(features = updated) }
         }
     }

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SettingsApplications
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -238,6 +239,7 @@ private fun featureIcon(feature: HookFeature): ImageVector = when (feature) {
     HookFeature.SETTINGS_WIFI_DISCONNECT -> Icons.Rounded.WifiOff
     HookFeature.SYSTEM_UI_WIFI_DISCONNECT -> Icons.Rounded.WifiOff
     HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE -> Icons.Rounded.DeleteSweep
+    HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS -> Icons.Rounded.SettingsApplications
 }
 
 private fun quickActionIcon(action: AppQuickAction): ImageVector = when (action) {

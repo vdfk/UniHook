@@ -29,12 +29,27 @@ android {
     namespace = "com.vdfk.unihook"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
+    ndkVersion = "29.0.14206865"
     defaultConfig {
         applicationId = "com.vdfk.unihook"
         minSdk = 32
         targetSdk = 37
         versionCode = gitCommitCount
         versionName = "$gitCommitCount+$gitCommitHash$gitDirtySuffix"
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+        externalNativeBuild {
+            cmake {
+                targets += "unihook_native"
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
     signingConfigs {
         if (keystorePropertiesFile.isFile) create("release") {

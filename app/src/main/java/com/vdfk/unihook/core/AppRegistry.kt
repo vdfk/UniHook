@@ -31,6 +31,11 @@ enum class HookFeature(
         title = "允许清除焦点通知",
         description = "为焦点通知添加可清除状态，点击清除所有消息时一并移除",
     ),
+    MIUI_HOME_OPEN_AOSP_SETTINGS(
+        key = "miui_home_open_aosp_settings",
+        title = "打开原生设置",
+        description = "长按最近任务卡片二级菜单的设置按钮打开原生设置",
+    ),
 }
 
 enum class AppQuickAction(val title: String) {
@@ -66,6 +71,11 @@ enum class HookApp(
             HookFeature.SYSTEM_UI_WIFI_DISCONNECT,
             HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE,
         ),
+    ),
+    MIUI_HOME(
+        defaultName = "系统桌面",
+        packages = listOf("com.miui.home"),
+        features = listOf(HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS),
     );
 
     fun scopedPackages(installed: Set<String>, scope: Set<String>): List<String> =

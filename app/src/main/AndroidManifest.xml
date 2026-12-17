@@ -7,6 +7,7 @@
         <package android:name="com.x8bit.bitwarden" />
         <package android:name="com.android.settings" />
         <package android:name="com.android.systemui" />
+        <package android:name="com.miui.home" />
     </queries>
     <application
         android:name=".UniHookApplication"
@@ -30,5 +31,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+        <provider
+            android:name=".config.NativeConfigProvider"
+            android:authorities="com.vdfk.unihook.native_config"
+            android:directBootAware="true"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
     </application>
 </manifest>

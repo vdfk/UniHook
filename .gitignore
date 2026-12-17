@@ -1,7 +1,9 @@
 .gradle/
-.kotlin/
 .idea/
+.kotlin/
+.tmp/
 **/build/
+**/.cxx/
 local.properties
 app/keystore/*
 !app/keystore/keystore.properties.example

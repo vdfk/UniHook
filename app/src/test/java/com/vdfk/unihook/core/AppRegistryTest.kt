@@ -46,4 +46,14 @@ class AppRegistryTest {
             HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE.description,
         )
     }
+    @Test fun miuiHomePackageResolvesToMiuiHomeAppWithOpenAospSettingsFeature() {
+        assertEquals(HookApp.MIUI_HOME, HookApp.forPackage("com.miui.home"))
+        assertEquals(listOf(HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS), HookApp.MIUI_HOME.features)
+        assertEquals("打开原生设置", HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS.title)
+        assertEquals(
+            "长按最近任务卡片二级菜单的设置按钮打开原生设置",
+            HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS.description,
+        )
+        assertNull(HookApp.channelLabel("com.miui.home"))
+    }
 }
