@@ -230,7 +230,7 @@ fun UniHookNavHost(
         )
     }
     val densityValue = density.density
-    val commitVelocityPx = with(density) { 200.dp.toPx() }
+    val commitVelocityPx = with(density) { 600.dp.toPx() }
     val cancelVelocityPx = with(density) { -220.dp.toPx() }
 
     fun finishPop(expectedTop: UniHookRoute) {
@@ -444,6 +444,7 @@ fun UniHookNavHost(
                                 val downTimeMs = down.uptimeMillis
                                 var lastMoveX = downX
                                 var lastMoveTimeMs = downTimeMs
+                                var releaseTimeMs = downTimeMs
                                 var totalDx = 0f
                                 var totalDy = 0f
                                 var dragOffsetPx = 0f
@@ -459,6 +460,7 @@ fun UniHookNavHost(
                                         ?: break
 
                                     if (change.changedToUpIgnoreConsumed()) {
+                                        releaseTimeMs = change.uptimeMillis
                                         val upDx = change.position.x - downX
                                         val upDy = change.position.y - down.position.y
                                         if (locked) {
@@ -556,7 +558,8 @@ fun UniHookNavHost(
                                         NavigationGestureMath.resolveSwipeVelocityPxPerSec(
                                             trackerVelocityPxPerSec = velocityTracker.calculateVelocity().x,
                                             totalDxPx = lastMoveX - downX,
-                                            elapsedMs = (lastMoveTimeMs - downTimeMs).coerceAtLeast(1L),
+                                            elapsedMs = (releaseTimeMs - downTimeMs).coerceAtLeast(1L),
+                                            idleBeforeReleaseMs = (releaseTimeMs - lastMoveTimeMs).coerceAtLeast(0L),
                                         )
                                     } else {
                                         0f

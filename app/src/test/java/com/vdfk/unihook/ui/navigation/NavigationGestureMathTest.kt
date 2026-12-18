@@ -111,7 +111,7 @@ class NavigationGestureMathTest {
             NavigationGestureMath.shouldCommitSwipeBack(
                 progress = 0.08f,
                 velocityPxPerSec = fastShortVelocity,
-                commitVelocityPxPerSec = 600f,
+                commitVelocityPxPerSec = 1800f,
                 cancelVelocityPxPerSec = -660f,
             ),
         )
@@ -127,7 +127,60 @@ class NavigationGestureMathTest {
             NavigationGestureMath.shouldCommitSwipeBack(
                 progress = 0.45f,
                 velocityPxPerSec = leftwardCancel,
-                commitVelocityPxPerSec = 600f,
+                commitVelocityPxPerSec = 1800f,
+                cancelVelocityPxPerSec = -660f,
+            ),
+        )
+    }
+
+    @Test
+    fun slowSwipeWithinFortyPercentWidthBouncesBackInsteadOfPopping() {
+        assertEquals(0.40f, NavigationGestureMath.SWIPE_COMMIT_PROGRESS, 1e-5f)
+
+        // Slow drag up to and including 40% width must not commit.
+        for (progress in listOf(0.10f, 0.25f, 0.39f, 0.40f)) {
+            val slowVelocity = NavigationGestureMath.resolveSwipeVelocityPxPerSec(
+                trackerVelocityPxPerSec = 450f,
+                totalDxPx = progress * 1080f,
+                elapsedMs = 420L,
+            )
+            assertEquals(450f, slowVelocity, 1e-3f)
+            assertFalse(
+                "Expected slow swipe at progress=$progress to bounce back",
+                NavigationGestureMath.shouldCommitSwipeBack(
+                    progress = progress,
+                    velocityPxPerSec = slowVelocity,
+                    commitVelocityPxPerSec = 1800f,
+                    cancelVelocityPxPerSec = -660f,
+                ),
+            )
+        }
+
+        // Slow drag exceeding 40% width commits and pops.
+        assertTrue(
+            NavigationGestureMath.shouldCommitSwipeBack(
+                progress = 0.41f,
+                velocityPxPerSec = 120f,
+                commitVelocityPxPerSec = 1800f,
+                cancelVelocityPxPerSec = -660f,
+            ),
+        )
+    }
+
+    @Test
+    fun pausingBeforeReleaseZerosVelocitySoSubThresholdDragBouncesBack() {
+        val pausedVelocity = NavigationGestureMath.resolveSwipeVelocityPxPerSec(
+            trackerVelocityPxPerSec = 2400f,
+            totalDxPx = 320f,
+            elapsedMs = 220L,
+            idleBeforeReleaseMs = NavigationGestureMath.SWIPE_STOP_IDLE_MS,
+        )
+        assertEquals(0f, pausedVelocity, 1e-5f)
+        assertFalse(
+            NavigationGestureMath.shouldCommitSwipeBack(
+                progress = 0.35f,
+                velocityPxPerSec = pausedVelocity,
+                commitVelocityPxPerSec = 1800f,
                 cancelVelocityPxPerSec = -660f,
             ),
         )

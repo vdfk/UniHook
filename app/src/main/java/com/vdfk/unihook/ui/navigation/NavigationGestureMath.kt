@@ -21,7 +21,9 @@ internal data class TransitionTransforms(
 )
 
 internal object NavigationGestureMath {
-    const val SWIPE_COMMIT_PROGRESS = 0.25f
+    const val SWIPE_COMMIT_PROGRESS = 0.40f
+    const val FAST_FLICK_MAX_DURATION_MS = 120L
+    const val SWIPE_STOP_IDLE_MS = 80L
     const val SWIPE_UNDERLAY_PARALLAX = 0.25f
     const val SLIDE_MAX_SCRIM_ALPHA = 0.36f
 
@@ -41,25 +43,29 @@ internal object NavigationGestureMath {
 
     /**
      * Resolves rightward swipe velocity while guarding against 1-2 frame fast flicks where
-     * [VelocityTracker] can under-report. Negative (leftward cancel) readings are preserved.
+     * [VelocityTracker] can under-report. Slow drags and pauses before release rely on
+     * instantaneous tracker velocity so they do not accidentally commit below the distance threshold.
+     * Negative (leftward cancel) readings are preserved.
      */
     fun resolveSwipeVelocityPxPerSec(
         trackerVelocityPxPerSec: Float,
         totalDxPx: Float,
         elapsedMs: Long,
+        idleBeforeReleaseMs: Long = 0L,
     ): Float {
+        if (idleBeforeReleaseMs >= SWIPE_STOP_IDLE_MS) return 0f
         if (trackerVelocityPxPerSec < 0f) return trackerVelocityPxPerSec
-        val averageVelocity = if (elapsedMs > 0L && totalDxPx > 0f) {
-            totalDxPx * 1000f / elapsedMs.toFloat()
-        } else {
-            0f
+        if (elapsedMs in 1L..FAST_FLICK_MAX_DURATION_MS && totalDxPx > 0f) {
+            val averageVelocity = totalDxPx * 1000f / elapsedMs.toFloat()
+            return maxOf(trackerVelocityPxPerSec, averageVelocity)
         }
-        return maxOf(trackerVelocityPxPerSec, averageVelocity)
+        return trackerVelocityPxPerSec
     }
 
     /**
      * Evaluates whether an interactive rightward swipe-back gesture should commit on release.
      * Actively flicking back toward the left cancels even past the distance threshold.
+     * Slow drags that do not exceed [SWIPE_COMMIT_PROGRESS] bounce back instead of popping.
      */
     fun shouldCommitSwipeBack(
         progress: Float,
@@ -68,7 +74,7 @@ internal object NavigationGestureMath {
         cancelVelocityPxPerSec: Float,
     ): Boolean {
         if (velocityPxPerSec <= cancelVelocityPxPerSec) return false
-        return progress >= SWIPE_COMMIT_PROGRESS || velocityPxPerSec >= commitVelocityPxPerSec
+        return progress > SWIPE_COMMIT_PROGRESS || velocityPxPerSec >= commitVelocityPxPerSec
     }
 
     /**

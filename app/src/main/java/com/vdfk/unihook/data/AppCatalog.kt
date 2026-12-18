@@ -1,6 +1,7 @@
 package com.vdfk.unihook.data
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -20,6 +21,7 @@ data class InstalledApp(
     val label: String,
     val icon: ImageBitmap,
     val channelLabel: String? = HookApp.channelLabel(packageName),
+    val isSystemApp: Boolean = false,
 )
 
 data class AppGroup(
@@ -27,7 +29,10 @@ data class AppGroup(
     val title: String,
     val representative: InstalledApp,
     val targets: List<InstalledApp>,
-)
+) {
+    val isSystemApp: Boolean
+        get() = targets.isNotEmpty() && targets.all { it.isSystemApp }
+}
 
 class AppCatalog(context: Context) {
     private val appContext = context.applicationContext
@@ -49,32 +54,37 @@ class AppCatalog(context: Context) {
                     label = info.loadLabel(pm).toString(),
                     icon = icon,
                     channelLabel = HookApp.channelLabel(name),
+                    isSystemApp = isSystemAppFlags(info.flags),
                 )
             } catch (_: PackageManager.NameNotFoundException) {
                 null
             }
         }.also {
             iconCache.keys.retainAll(activeKeys)
-        }
+        }.let(AppSorter::sortInstalled)
     }
 
     fun groups(installed: List<InstalledApp>, scope: Set<String>): List<AppGroup> {
         val byPackage = installed.associateBy { it.packageName }
         return HookApp.entries.mapNotNull { app ->
-            val targets = app.scopedPackages(byPackage.keys, scope).mapNotNull(byPackage::get)
-            val representative = targets.firstOrNull() ?: return@mapNotNull null
+            val scoped = app.scopedPackages(byPackage.keys, scope).mapNotNull(byPackage::get)
+            val representative = scoped.firstOrNull() ?: return@mapNotNull null
+            val targets = AppSorter.sortInstalled(scoped)
             val title = if (representative.packageName == "com.microsoft.emmx") {
                 "Microsoft Edge"
             } else {
                 representative.label
             }
             AppGroup(app, title, representative, targets)
-        }
+        }.let(AppSorter::sortGroups)
     }
 
     internal companion object {
         private const val ICON_SIZE_PX = 192
         private const val LEGACY_CORNER_RADIUS_RATIO = 0.22f
+
+        fun isSystemAppFlags(flags: Int): Boolean =
+            (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
 
         fun renderAppIcon(drawable: Drawable, sizePx: Int = ICON_SIZE_PX): Bitmap {
             val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)

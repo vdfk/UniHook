@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vdfk.unihook.core.HookApp
+import com.vdfk.unihook.data.AppSorter
 import com.vdfk.unihook.ui.components.ErrorDialog
 import com.vdfk.unihook.ui.components.RestartDialog
 import com.vdfk.unihook.ui.components.ScopeDialog
@@ -122,7 +123,7 @@ fun UniHookApp(viewModel: UniHookViewModel) {
             val targets = if (detailApp != null) {
                 moduleState.groups.firstOrNull { it.app == detailApp }?.targets.orEmpty()
             } else {
-                moduleState.groups.flatMap { it.targets }
+                AppSorter.sortInstalled(moduleState.groups.flatMap { it.targets })
             }
             RestartDialog(
                 targets = targets,
