@@ -41,6 +41,11 @@ enum class HookFeature(
         title = "点击应用名打开设置",
         description = "点击最近任务卡片上方的应用名进入应用详情页",
     ),
+    CASIO_WAC_GUEST_ADD_WATCH(
+        key = "casio_wac_guest_add_watch",
+        title = "强制使用游客模式",
+        description = "允许在不登录账号的情况下添加手表",
+    ),
 }
 
 enum class AppQuickAction(val title: String) {
@@ -84,6 +89,11 @@ enum class HookApp(
             HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
             HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP,
         ),
+    ),
+    CASIO_WATCHES(
+        defaultName = "CASIO WATCHES",
+        packages = listOf("com.casio.wac_app"),
+        features = listOf(HookFeature.CASIO_WAC_GUEST_ADD_WATCH),
     );
 
     fun scopedPackages(installed: Set<String>, scope: Set<String>): List<String> =

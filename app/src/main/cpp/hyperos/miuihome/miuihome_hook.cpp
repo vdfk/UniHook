@@ -1,7 +1,9 @@
-#include "../core/dart_aot.h"
-#include "../core/hyos_runtime.h"
-#include "../core/native_api.h"
-#include "../core/native_hook_backend.h"
+#include "miuihome_hook.h"
+#include "../../core/dart_aot.h"
+#include "../../core/native_api.h"
+#include "../../core/native_hook_backend.h"
+#include "../../core/process_util.h"
+#include "../hyos_runtime.h"
 #include "menu_hold_state.h"
 #include "miuihome_resolver.h"
 
@@ -320,7 +322,7 @@ void *WorkerThread(void *) {
     bool installed = false;
 
     for (unsigned attempt = 0; attempt < 600 && !installed; ++attempt) {
-        if (!native::hyos::IsProcessName(kLauncherProcess)) return nullptr;
+        if (!native::IsProcessName(kLauncherProcess)) return nullptr;
         launcher = {};
         dart = {};
         if (native::NativeHookBackend::FindLoadedLibrary(kLauncherLib, launcher) && launcher.base &&
@@ -428,7 +430,7 @@ void *WorkerThread(void *) {
 }
 
 void TryStartWorker() {
-    if (!native::hyos::IsProcessName(kLauncherProcess)) return;
+    if (!native::IsProcessName(kLauncherProcess)) return;
     pid_t expected = 0;
     const pid_t pid = getpid();
     if (!g_worker_pid.compare_exchange_strong(expected, pid, std::memory_order_acq_rel)) return;
@@ -473,6 +475,15 @@ void AfterFork() {
 }
 
 } // namespace
+
+NativeOnModuleLoaded Init() {
+    __android_log_print(ANDROID_LOG_INFO, kTag,
+                        "native_init pid=%d uid=%d launcher=%d", getpid(), getuid(),
+                        native::IsProcessName(kLauncherProcess));
+    pthread_atfork(nullptr, nullptr, AfterFork);
+    TryStartWorker();
+    return OnModuleLoaded;
+}
 
 } // namespace unihook::miuihome
 
@@ -583,18 +594,4 @@ UniHookObserveDart(const uint64_t *regs, uint32_t slot) {
     }
 
     return 0;
-}
-
-extern "C" __attribute__((visibility("default"), used)) NativeOnModuleLoaded
-native_init(const NativeAPIEntries *entries) {
-    if (!unihook::native::hyos::IsHyosSpawner() ||
-        !unihook::native::NativeHookBackend::Initialize(entries)) {
-        return nullptr;
-    }
-    __android_log_print(ANDROID_LOG_INFO, unihook::miuihome::kTag,
-                        "native_init pid=%d uid=%d launcher=%d", getpid(), getuid(),
-                        unihook::native::hyos::IsProcessName(unihook::miuihome::kLauncherProcess));
-    pthread_atfork(nullptr, nullptr, unihook::miuihome::AfterFork);
-    unihook::miuihome::TryStartWorker();
-    return unihook::miuihome::OnModuleLoaded;
 }

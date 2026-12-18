@@ -433,7 +433,7 @@ bool PltHookRaw(void *base, const char *symbol, void *replacement, void **origin
     return true;
 }
 
-bool RegisterMadviseGuard(const ImageView &image) {
+bool RegisterMadviseGuard(const ImageView &image, bool log_failure = true) {
     const bool archive = strstr(image.path, "!/") != nullptr;
     auto *state = archive ? &g_archive_guard_state : &g_direct_guard_state;
     auto *backup = archive ? &g_archive_madvise_backup : &g_direct_madvise_backup;
@@ -447,7 +447,7 @@ bool RegisterMadviseGuard(const ImageView &image) {
     const bool ok = PltHookRaw(reinterpret_cast<void *>(image.base), "madvise", replacement,
                                reinterpret_cast<void **>(backup));
     __atomic_store_n(state, ok ? 2u : 0u, __ATOMIC_RELEASE);
-    if (!ok) {
+    if (!ok && log_failure) {
         __android_log_print(ANDROID_LOG_ERROR, kLogTag, "failed to hook madvise in %s", image.path);
     }
     return ok;
@@ -472,9 +472,17 @@ bool NativeHookBackend::EnsureMadviseGuard(const char *runtime_name) {
     return RegisterMadviseGuard(image);
 }
 
-bool NativeHookBackend::InstallInline(void *target, void *replacement, void **original) {
+bool NativeHookBackend::InstallInline(void *target, void *replacement, void **original,
+                                      const char *madvise_runtime, bool require_madvise_guard) {
     if (!g_api || !g_api->hookFunc || !target || !replacement || !original) return false;
-    if (!EnsureMadviseGuard()) return false;
+    if (require_madvise_guard) {
+        if (!EnsureMadviseGuard(madvise_runtime)) return false;
+    } else if (madvise_runtime) {
+        ImageView image{};
+        if (FindImage(madvise_runtime, 0u, image)) {
+            (void)RegisterMadviseGuard(image, /*log_failure=*/false);
+        }
+    }
     const uintptr_t begin = reinterpret_cast<uintptr_t>(target);
     const uintptr_t end =
         begin <= UINTPTR_MAX - (kInlinePatchGuardSpan - 1u) ? begin + kInlinePatchGuardSpan - 1u
@@ -494,12 +502,13 @@ bool NativeHookBackend::RemoveInline(void *target) {
     return g_api->unhookFunc(target) == 0;
 }
 
-bool NativeHookBackend::InstallGroup(const InlineHookSpec *specs, size_t count) {
+bool NativeHookBackend::InstallGroup(const InlineHookSpec *specs, size_t count,
+                                     const char *madvise_runtime, bool require_madvise_guard) {
     if (!specs || count == 0u) return false;
     size_t installed = 0;
     for (; installed < count; ++installed) {
         if (!InstallInline(specs[installed].target, specs[installed].replacement,
-                           specs[installed].original)) {
+                           specs[installed].original, madvise_runtime, require_madvise_guard)) {
             break;
         }
     }

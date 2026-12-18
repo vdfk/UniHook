@@ -424,8 +424,50 @@ bool MiniDebugTable::findUniqueByParts(std::initializer_list<std::string_view> p
 namespace aarch64 {
 
 bool BranchTarget(uint32_t word, uintptr_t pc, uintptr_t &target) {
-    if ((word & 0xfc000000) != 0x94000000 && (word & 0xfc000000) != 0x14000000) return false;
+    if (!IsBl(word) && !IsB(word)) return false;
     const int64_t dest = static_cast<int64_t>(pc) + SignExtend(word & 0x3ffffff, 26) * 4;
+    if (dest < 0) return false;
+    target = static_cast<uintptr_t>(dest);
+    return true;
+}
+
+bool CondBranchTarget(uint32_t word, uintptr_t pc, uint32_t cond, uintptr_t &target) {
+    if ((word & 0xff00001fu) != (0x54000000u | (cond & 0xfu))) return false;
+    const int64_t dest = static_cast<int64_t>(pc) + SignExtend((word >> 5) & 0x7ffffu, 19) * 4;
+    if (dest < 0) return false;
+    target = static_cast<uintptr_t>(dest);
+    return true;
+}
+
+bool TbzTarget(uint32_t word, uintptr_t pc, unsigned reg, unsigned bit, uintptr_t &target) {
+    if (reg > 31u || bit > 63u) return false;
+    const uint32_t b5 = (bit >> 5) & 1u;
+    const uint32_t b40 = bit & 0x1fu;
+    const uint32_t expected = (b5 << 31) | 0x36000000u | (b40 << 19) | (reg & 31u);
+    if ((word & 0xfff8001fu) != expected) return false;
+    const int64_t dest = static_cast<int64_t>(pc) + SignExtend((word >> 5) & 0x3fffu, 14) * 4;
+    if (dest < 0) return false;
+    target = static_cast<uintptr_t>(dest);
+    return true;
+}
+
+bool TbnzTarget(uint32_t word, uintptr_t pc, unsigned reg, unsigned bit, uintptr_t &target) {
+    if (reg > 31u || bit > 63u) return false;
+    const uint32_t b5 = (bit >> 5) & 1u;
+    const uint32_t b40 = bit & 0x1fu;
+    const uint32_t expected = (b5 << 31) | 0x37000000u | (b40 << 19) | (reg & 31u);
+    if ((word & 0xfff8001fu) != expected) return false;
+    const int64_t dest = static_cast<int64_t>(pc) + SignExtend((word >> 5) & 0x3fffu, 14) * 4;
+    if (dest < 0) return false;
+    target = static_cast<uintptr_t>(dest);
+    return true;
+}
+
+bool CbzTarget(uint32_t word, uintptr_t pc, unsigned reg, bool is64, uintptr_t &target) {
+    if (reg > 31u) return false;
+    const uint32_t expected = (is64 ? 0xb4000000u : 0x34000000u) | (reg & 31u);
+    if ((word & 0xff00001fu) != expected) return false;
+    const int64_t dest = static_cast<int64_t>(pc) + SignExtend((word >> 5) & 0x7ffffu, 19) * 4;
     if (dest < 0) return false;
     target = static_cast<uintptr_t>(dest);
     return true;

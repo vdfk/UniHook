@@ -1,14 +1,13 @@
 #pragma once
 
-#include "elf_resolver.h"
+#include "../core/elf_resolver.h"
 #include <stddef.h>
 #include <stdint.h>
 
 namespace unihook::native::hyos {
 
-// Process checks for HyperOS native (HYOS) processes.
+// Process check for HyperOS native spawner (/system_ext/bin/hyos_spawner).
 bool IsHyosSpawner();
-bool IsProcessName(const char *expected);
 
 // Resolved global offsets inside libapp_launcher.so needed by HyperOS C APIs.
 struct RuntimeLayout {

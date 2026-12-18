@@ -1,6 +1,6 @@
 #pragma once
 
-#include "../core/dart_aot.h"
+#include "../../core/dart_aot.h"
 #include <stdint.h>
 
 namespace unihook::miuihome {

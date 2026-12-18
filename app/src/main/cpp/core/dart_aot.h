@@ -11,6 +11,7 @@ namespace unihook::native::dart {
 constexpr uint32_t kLdurW = 0xb8400000u;
 constexpr uint32_t kLdurX = 0xf8400000u;
 constexpr uint32_t kSturW = 0xb8000000u;
+constexpr uint32_t kSturX = 0xf8000000u;
 
 // Verified Dart AOT VM ABI constants dynamically confirmed against libapp.so.
 struct DartVmAbi {
@@ -41,6 +42,10 @@ struct DartMethod {
         return count() >= 2 && (*this)[0] == 0xa9bf79fdu && (*this)[1] == 0xaa0f03fdu;
     }
 };
+
+// Validates Dart AOT snapshot header (_kDartSnapshotData or _kDartVmSnapshotData) for
+// "arm64 android compressed-pointers" magic and feature flags.
+bool ValidateDartSnapshotHeader(const elf::ElfImage &dart_elf, elf::Error &error);
 
 // Validates Dart AOT snapshot header ("arm64 android compressed-pointers") and dynamically
 // extracts OneByteString CID, string length/data offsets, and Closure entry-point offset.

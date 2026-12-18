@@ -124,7 +124,13 @@ class MiniDebugTable {
 // Focused AArch64 instruction decoders used by dynamic resolvers.
 namespace aarch64 {
 
+inline bool IsBl(uint32_t word) { return (word & 0xfc000000u) == 0x94000000u; }
+inline bool IsB(uint32_t word) { return (word & 0xfc000000u) == 0x14000000u; }
 bool BranchTarget(uint32_t word, uintptr_t pc, uintptr_t &target);
+bool CondBranchTarget(uint32_t word, uintptr_t pc, uint32_t cond, uintptr_t &target);
+bool TbzTarget(uint32_t word, uintptr_t pc, unsigned reg, unsigned bit, uintptr_t &target);
+bool TbnzTarget(uint32_t word, uintptr_t pc, unsigned reg, unsigned bit, uintptr_t &target);
+bool CbzTarget(uint32_t word, uintptr_t pc, unsigned reg, bool is64, uintptr_t &target);
 bool Ldr64(uint32_t word, unsigned target_reg, unsigned base_reg, uint32_t &offset);
 bool Unscaled(uint32_t word, uint32_t opcode, unsigned target_reg, unsigned base_reg, int &offset);
 bool AddressPair(uint32_t first, uint32_t second, uintptr_t pc, unsigned reg, uintptr_t &target);

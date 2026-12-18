@@ -44,16 +44,6 @@ bool IsHyosSpawner() {
     return n > 0 && strcmp(exe, "/system_ext/bin/hyos_spawner") == 0;
 }
 
-bool IsProcessName(const char *expected) {
-    if (!expected || getuid() < 10000) return false;
-    char cmdline[128]{};
-    const int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    const ssize_t n = read(fd, cmdline, sizeof(cmdline) - 1);
-    close(fd);
-    return n > 0 && strcmp(cmdline, expected) == 0;
-}
-
 bool ResolveRuntimeLayout(const elf::ElfImage &launcher_elf, const elf::MiniDebugTable &debug,
                           RuntimeLayout &out, elf::Error &error) {
     out = {};

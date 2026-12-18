@@ -67,4 +67,15 @@ class AppRegistryTest {
         )
         assertNull(HookApp.channelLabel("com.miui.home"))
     }
+    @Test fun casioWatchesPackageResolvesWithGuestAddWatchFeature() {
+        assertEquals(HookApp.CASIO_WATCHES, HookApp.forPackage("com.casio.wac_app"))
+        assertEquals(listOf(HookFeature.CASIO_WAC_GUEST_ADD_WATCH), HookApp.CASIO_WATCHES.features)
+        assertEquals("casio_wac_guest_add_watch", HookFeature.CASIO_WAC_GUEST_ADD_WATCH.key)
+        assertEquals("强制使用游客模式", HookFeature.CASIO_WAC_GUEST_ADD_WATCH.title)
+        assertEquals(
+            "允许在不登录账号的情况下添加手表",
+            HookFeature.CASIO_WAC_GUEST_ADD_WATCH.description,
+        )
+        assertNull(HookApp.channelLabel("com.casio.wac_app"))
+    }
 }

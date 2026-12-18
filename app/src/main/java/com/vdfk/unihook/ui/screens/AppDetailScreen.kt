@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SettingsApplications
+import androidx.compose.material.icons.rounded.Watch
 import androidx.compose.material.icons.rounded.WifiOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -241,6 +242,7 @@ private fun featureIcon(feature: HookFeature): ImageVector = when (feature) {
     HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE -> Icons.Rounded.DeleteSweep
     HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
     HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP -> Icons.Rounded.SettingsApplications
+    HookFeature.CASIO_WAC_GUEST_ADD_WATCH -> Icons.Rounded.Watch
 }
 
 private fun quickActionIcon(action: AppQuickAction): ImageVector = when (action) {

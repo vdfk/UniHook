@@ -8,6 +8,7 @@
         <package android:name="com.android.settings" />
         <package android:name="com.android.systemui" />
         <package android:name="com.miui.home" />
+        <package android:name="com.casio.wac_app" />
     </queries>
     <application
         android:name=".UniHookApplication"

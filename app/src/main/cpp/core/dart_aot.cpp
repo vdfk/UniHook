@@ -12,17 +12,15 @@ constexpr uint32_t kDartSnapshotMagic = 0xdcdcf5f5u;
 
 } // namespace
 
-bool ResolveDartVmAbi(const elf::ElfImage &dart_elf, const elf::MiniDebugTable &debug,
-                      DartVmAbi &out, elf::Error &error) {
-    out = {};
-
-    // 1. Validate _kDartVmSnapshotData magic & arm64 compressed-pointers feature string.
+bool ValidateDartSnapshotHeader(const elf::ElfImage &dart_elf, elf::Error &error) {
     std::vector<elf::Symbol> snapshot_syms;
     for (const auto &sym : dart_elf.symbols) {
-        if (sym.name == "_kDartVmSnapshotData") snapshot_syms.push_back(sym);
+        if (sym.name == "_kDartSnapshotData" || sym.name == "_kDartVmSnapshotData") {
+            snapshot_syms.push_back(sym);
+        }
     }
     if (snapshot_syms.size() != 1) {
-        return elf::Fail(error, "_kDartVmSnapshotData not unique (%zu)", snapshot_syms.size());
+        return elf::Fail(error, "Dart snapshot data symbol not unique (%zu)", snapshot_syms.size());
     }
     const elf::ByteSpan vm = dart_elf.at(snapshot_syms[0].rva, 256);
     uint32_t magic = 0;
@@ -34,6 +32,17 @@ bool ResolveDartVmAbi(const elf::ElfImage &dart_elf, const elf::MiniDebugTable &
     if (!end || std::string_view(features, static_cast<size_t>(end - features))
                         .find("arm64 android compressed-pointers") == std::string_view::npos) {
         return elf::Fail(error, "unsupported Dart VM snapshot features");
+    }
+    return true;
+}
+
+bool ResolveDartVmAbi(const elf::ElfImage &dart_elf, const elf::MiniDebugTable &debug,
+                      DartVmAbi &out, elf::Error &error) {
+    out = {};
+
+    // 1. Validate Dart VM snapshot magic & arm64 compressed-pointers feature string.
+    if (!ValidateDartSnapshotHeader(dart_elf, error)) {
+        return false;
     }
 
     // 2. Dynamically extract OneByteString CID and String.length tagged offset from _StringBase.==.

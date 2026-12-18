@@ -28,9 +28,13 @@ class NativeHookBackend {
   public:
     static bool Initialize(const NativeAPIEntries *entries);
     static bool EnsureMadviseGuard(const char *runtime_name = "libhyper_os_flutter.so");
-    static bool InstallInline(void *target, void *replacement, void **original);
+    static bool InstallInline(void *target, void *replacement, void **original,
+                              const char *madvise_runtime = "libhyper_os_flutter.so",
+                              bool require_madvise_guard = true);
     static bool RemoveInline(void *target);
-    static bool InstallGroup(const InlineHookSpec *specs, size_t count);
+    static bool InstallGroup(const InlineHookSpec *specs, size_t count,
+                             const char *madvise_runtime = "libhyper_os_flutter.so",
+                             bool require_madvise_guard = true);
     static bool InstallPlt(void *base, const char *symbol, void *replacement, void **original);
     static bool FindLoadedLibrary(const char *basename_or_path, LoadedLibraryInfo &out);
 };

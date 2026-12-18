@@ -1,8 +1,8 @@
 #pragma once
 
-#include "../core/dart_aot.h"
-#include "../core/elf_resolver.h"
-#include "../core/hyos_runtime.h"
+#include "../../core/dart_aot.h"
+#include "../../core/elf_resolver.h"
+#include "../hyos_runtime.h"
 #include "header_tap_expander.h"
 
 namespace unihook::miuihome {

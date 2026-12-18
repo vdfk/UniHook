@@ -3,6 +3,7 @@ package com.vdfk.unihook.hook
 import com.vdfk.unihook.core.HookFeature
 import com.vdfk.unihook.hook.bitwarden.BitwardenFeature
 import com.vdfk.unihook.hook.core.HookEnvironment
+import com.vdfk.unihook.hook.core.NativeFeatureBridge
 import com.vdfk.unihook.hook.edge.EdgeCrxFeature
 import com.vdfk.unihook.hook.settings.SettingsWifiDisconnectFeature
 import com.vdfk.unihook.hook.systemui.SystemUiFocusNotificationClearFeature
@@ -20,6 +21,8 @@ internal object HookRegistry {
             HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
             HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP ->
                 environment.logger.info("Handled by HYOS native entry (libunihook_native.so)")
+            HookFeature.CASIO_WAC_GUEST_ADD_WATCH ->
+                NativeFeatureBridge.armAndLoad(feature.key, environment.logger)
         }
     }
 }

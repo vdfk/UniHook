@@ -1,6 +1,6 @@
-#include "../../main/cpp/miuihome/header_tap_expander.h"
-#include "../../main/cpp/miuihome/menu_hold_state.h"
-#include "../../main/cpp/miuihome/miuihome_resolver.h"
+#include "../../main/cpp/hyperos/miuihome/header_tap_expander.h"
+#include "../../main/cpp/hyperos/miuihome/menu_hold_state.h"
+#include "../../main/cpp/hyperos/miuihome/miuihome_resolver.h"
 
 #include <assert.h>
 #include <stdio.h>
