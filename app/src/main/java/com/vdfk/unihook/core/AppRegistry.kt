@@ -29,17 +29,22 @@ enum class HookFeature(
     SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE(
         key = "system_ui_focus_notification_clearable",
         title = "允许清除焦点通知",
-        description = "为焦点通知添加可清除状态，点击清除所有消息时一并移除",
+        description = "为焦点通知附加可清除属性，在清除所有消息时同步清除",
     ),
     MIUI_HOME_OPEN_AOSP_SETTINGS(
         key = "miui_home_open_aosp_settings",
-        title = "打开原生设置",
-        description = "长按最近任务卡片二级菜单的设置按钮打开原生设置",
+        title = "打开原生应用详情",
+        description = "长按最近任务卡片展开菜单的设置按钮打开原生应用详情",
     ),
     MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP(
         key = "miui_home_expand_header_settings_tap",
         title = "点击应用名打开设置",
-        description = "点击最近任务卡片上方的应用名进入应用详情页",
+        description = "点击最近任务卡片上方的应用名进入应用详情",
+    ),
+    MIUI_HOME_GESTURE_LINE_XIAOAI_MUTUAL(
+        key = "miui_home_gesture_line_xiaoai_mutual",
+        title = "解锁手势提示线快捷功能",
+        description = "解除长按和双击手势中仅能分别设置为识屏和对话的限制",
     ),
     CASIO_WAC_GUEST_ADD_WATCH(
         key = "casio_wac_guest_add_watch",
@@ -88,6 +93,7 @@ enum class HookApp(
         features = listOf(
             HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
             HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP,
+            HookFeature.MIUI_HOME_GESTURE_LINE_XIAOAI_MUTUAL,
         ),
     ),
     CASIO_WATCHES(

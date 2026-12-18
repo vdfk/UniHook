@@ -3,6 +3,7 @@
 #include "../../core/dart_aot.h"
 #include "../../core/elf_resolver.h"
 #include "../hyos_runtime.h"
+#include "gesture_line_xiaoai.h"
 #include "header_tap_expander.h"
 
 namespace unihook::miuihome {
@@ -12,7 +13,10 @@ enum DartHookSlot : size_t {
     kDartSlotMenuUp = 1,
     kDartSlotMenuClick = 2,
     kDartSlotHeaderLayout = 3,
-    kDartHookCount = 4,
+    kDartSlotConfigItemDecode = 4,
+    kDartSlotShortcutConflict = 5,
+    kDartSlotStartXiaoAiService = 6,
+    kDartHookCount = 7,
 };
 
 // Dynamically resolved Dart field offsets needed to identify the Recents App Info MenuItemButton
@@ -43,10 +47,12 @@ struct MiuiHomeProfile {
     native::elf::ImageIdentity dart_identity{};
     native::hyos::RuntimeLayout runtime{};
     native::elf::HookTarget dispatch_motion{};
+    native::elf::HookTarget read_nav_long_press_va{};
     native::dart::DartVmAbi dart_abi{};
     native::elf::HookTarget dart_hooks[kDartHookCount]{};
     MenuDartLayout dart_layout{};
     HeaderExpandLayout header_expand{};
+    GestureLineXiaoAiLayout gesture_line{};
 };
 
 // Resolves all Rust + Dart symbols, offsets, and image identities directly from on-disk ELF/APK paths.

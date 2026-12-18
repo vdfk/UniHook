@@ -37,6 +37,17 @@ bool ResolveLauncherPart(const ElfImage &elf, MiuiHomeProfile &out, Error &error
         return Fail(error, "Engine::dispatch_pointer_motion_event missing MotionEvent import call");
     }
     if (!elf.capturePrefix(dispatch_sym.rva, out.dispatch_motion, error)) return false;
+
+    // Resolve long_press_manager::read_nav_long_press_voice_assistant so NavLongPress=VoiceAssistant
+    // (text input) is routed to DefaultLongPressHandler instead of PTT voice recording.
+    Symbol nav_lp_sym{};
+    if (!debug.findUniqueByParts({"18long_press_manager", "35read_nav_long_press_voice_assistant"},
+                                 nav_lp_sym, error,
+                                 "long_press_manager::read_nav_long_press_voice_assistant")) {
+        return false;
+    }
+    if (!elf.capturePrefix(nav_lp_sym.rva, out.read_nav_long_press_va, error)) return false;
+
     return elf.computeIdentity(out.launcher_identity, error);
 }
 
@@ -331,8 +342,136 @@ bool ResolveDartPart(const ElfImage &elf, MiuiHomeProfile &out, Error &error) {
     out.header_expand.flexible_cid = header_sites[0].flexible_cid;
     out.header_expand.list_stack_offset = header_sites[0].list_stack_offset;
 
-    const uintptr_t hook_rvas[kDartHookCount] = {menu_rvas[0], menu_rvas[1], click_rva,
-                                                 header_sites[0].hook_rva};
+    // 7. Resolve gesture-line XiaoAi mutual unlock hooks & Dart layout.
+    DartMethod decode_cfg{elf}, find_conflict{elf}, start_xiaoai{elf}, launch_xiaoai{elf},
+        get_func_key{elf}, get_start_from{elf};
+    if (!ResolveDartMethod(elf, debug, "RustLibApiImpl.sse_decode_config_item", decode_cfg, error,
+                           0, true) ||
+        !ResolveDartMethod(elf, debug, "_UnifiedShortcutsController.findConflict", find_conflict,
+                           error, 0, true) ||
+        !ResolveDartMethod(elf, debug, "GestureLineSettingsUtils._startXiaoaiVoiceService",
+                           start_xiaoai, error, 0, true) ||
+        !ResolveDartMethod(elf, debug, "GestureLineSettingsUtils.launchXiaoAi", launch_xiaoai,
+                           error, 0, true) ||
+        !ResolveDartMethod(elf, debug, "GestureLineSettingsUtils._getFunctionKey", get_func_key,
+                           error, 0, true) ||
+        !ResolveDartMethod(elf, debug, "GestureLineSettingsUtils._getStartFromKey", get_start_from,
+                           error, 0, true)) {
+        return false;
+    }
+
+    // 7a. sse_decode_config_item: locate ConfigItem alloc stub, entityType (+w) & triggerType (+x),
+    // and hook 4 straight-line instructions before the epilogue (mov x15, x29; ldp; ret).
+    size_t cfg_alloc_idx = 0;
+    uint32_t cfg_cid = 0;
+    for (size_t i = 0; i < decode_cfg.count(); ++i) {
+        uintptr_t tgt = 0;
+        if (aarch64::BranchTarget(decode_cfg[i], decode_cfg.symbol.rva + i * 4, tgt)) {
+            const uint32_t cid = FindAllocationCid(elf, tgt);
+            if (cid) {
+                if (cfg_cid) {
+                    return Fail(error, "sse_decode_config_item: multiple alloc stubs");
+                }
+                cfg_cid = cid;
+                cfg_alloc_idx = i;
+            }
+        }
+    }
+    const size_t cfg_ret_idx = decode_cfg.count() - 1;
+    if (!cfg_cid || decode_cfg.count() < 12 || decode_cfg[cfg_ret_idx] != 0xd65f03c0u ||
+        decode_cfg[cfg_ret_idx - 1] != 0xa8c179fdu || decode_cfg[cfg_ret_idx - 2] != 0xaa1d03efu ||
+        cfg_ret_idx < cfg_alloc_idx + 10) {
+        return Fail(error, "sse_decode_config_item: unexpected layout/epilogue");
+    }
+    uint32_t entity_off = 0, trigger_off = 0;
+    for (size_t i = cfg_alloc_idx + 1; i < cfg_ret_idx - 2; ++i) {
+        const uint32_t w = decode_cfg[i];
+        if ((w & 0xfc000000u) == 0x14000000u || (w & 0xfc000000u) == 0x94000000u ||
+            (w & 0xfe000000u) == 0x54000000u || (w & 0x7e000000u) == 0x34000000u ||
+            (w & 0x7e000000u) == 0x36000000u || (w & 0xfe000000u) == 0xd6000000u) {
+            return Fail(error, "sse_decode_config_item: unexpected branch in init tail");
+        }
+        int off = 0;
+        if (!entity_off && aarch64::Unscaled(w, kSturW, 1, 0, off) && off > 0 && (off % 4) == 3) {
+            entity_off = static_cast<uint32_t>(off);
+        } else if (entity_off && !trigger_off && aarch64::Unscaled(w, kSturX, 1, 0, off) &&
+                   off > 0 && (off % 4) == 3) {
+            trigger_off = static_cast<uint32_t>(off);
+        }
+    }
+    if (!entity_off || !trigger_off) {
+        return Fail(error, "sse_decode_config_item: missing entityType/triggerType stores");
+    }
+    const uintptr_t cfg_decode_hook_rva = decode_cfg.symbol.rva + (cfg_ret_idx - 6) * 4;
+    out.gesture_line.config_item_cid = cfg_cid;
+    out.gesture_line.config_entity_type_offset = entity_off;
+    out.gesture_line.config_trigger_type_offset = trigger_off;
+
+    // 7b. launchXiaoAi: locate effectiveSetting stack slot passed into _getFunctionKey
+    // and verify launchXiaoAi calls _startXiaoaiVoiceService.
+    std::set<int32_t> setting_slots;
+    bool calls_start_service = false;
+    for (size_t i = 1; i < launch_xiaoai.count(); ++i) {
+        uintptr_t tgt = 0;
+        if (!aarch64::BranchTarget(launch_xiaoai[i], launch_xiaoai.symbol.rva + i * 4, tgt)) {
+            continue;
+        }
+        if (tgt == get_func_key.symbol.rva) {
+            int slot = 0;
+            if (aarch64::Unscaled(launch_xiaoai[i - 1], kLdurX, 1, 29, slot) && slot < 0) {
+                setting_slots.insert(static_cast<int32_t>(slot));
+            }
+        } else if (tgt == start_xiaoai.symbol.rva) {
+            calls_start_service = true;
+        }
+    }
+    if (setting_slots.size() != 1 || !calls_start_service) {
+        return Fail(error, "launchXiaoAi: failed to confirm effectiveSetting slot (%zu, svc=%d)",
+                    setting_slots.size(), calls_start_service ? 1 : 0);
+    }
+    out.gesture_line.launch_setting_stack_offset = *setting_slots.begin();
+
+    // 7c. _getStartFromKey: extract PP offsets for NavDoubleClick return (2nd ret) and "" (last ret).
+    auto decode_pp_return = [&](size_t ret_idx, uint32_t &out_pp_off) -> bool {
+        if (ret_idx < 4 || get_start_from[ret_idx - 1] != 0xa8c179fdu ||
+            get_start_from[ret_idx - 2] != 0xaa1d03efu) {
+            return false;
+        }
+        uint32_t lo = 0;
+        if (aarch64::Ldr64(get_start_from[ret_idx - 3], 0, 27, lo)) {
+            out_pp_off = lo;
+            return true;
+        }
+        if (aarch64::Ldr64(get_start_from[ret_idx - 3], 0, 0, lo) &&
+            (get_start_from[ret_idx - 4] & 0xffc003ffu) == 0x91400360u) {
+            const uint32_t hi = ((get_start_from[ret_idx - 4] >> 10) & 0xfffu) << 12;
+            out_pp_off = hi + lo;
+            return true;
+        }
+        return false;
+    };
+    std::vector<uint32_t> start_from_rets;
+    for (size_t i = 4; i < get_start_from.count(); ++i) {
+        if (get_start_from[i] != 0xd65f03c0u) continue;
+        uint32_t pp_off = 0;
+        if (decode_pp_return(i, pp_off)) start_from_rets.push_back(pp_off);
+    }
+    if (start_from_rets.size() != 4 || !start_from_rets[1] || !start_from_rets[3]) {
+        return Fail(error, "_getStartFromKey: expected 4 PP returns, found %zu",
+                    start_from_rets.size());
+    }
+    out.gesture_line.pp_double_click_start_from = start_from_rets[1];
+    out.gesture_line.pp_empty_string = start_from_rets[3];
+
+    const uintptr_t hook_rvas[kDartHookCount] = {
+        menu_rvas[0],
+        menu_rvas[1],
+        click_rva,
+        header_sites[0].hook_rva,
+        cfg_decode_hook_rva,
+        find_conflict.symbol.rva,
+        start_xiaoai.symbol.rva,
+    };
     std::set<uintptr_t> unique_rvas;
     for (size_t i = 0; i < kDartHookCount; ++i) {
         if (!elf.capturePrefix(hook_rvas[i], out.dart_hooks[i], error)) return false;
@@ -378,6 +517,8 @@ bool ValidateLoadedMiuiHomeProfile(const MiuiHomeProfile &profile,
     if (!ValidateLoadedImage(profile.launcher_identity, loaded_launcher, error) ||
         !ValidateHookTarget(profile.launcher_identity, loaded_launcher.base,
                             profile.dispatch_motion, error) ||
+        !ValidateHookTarget(profile.launcher_identity, loaded_launcher.base,
+                            profile.read_nav_long_press_va, error) ||
         !ValidateLoadedRuntimeLayout(profile.launcher_identity, loaded_launcher.base,
                                      profile.runtime, error)) {
         return false;

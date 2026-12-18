@@ -168,11 +168,16 @@ class ContentResolverApi {
     bool queryBoolean(const IntentApi &intent_api, const char *authority, const char *method,
                       const char *key, bool &out_value) const;
 
+    // Reads a Settings.Secure string key into out_buf (null-terminated).
+    // Returns false if runtime is uninitialized, symbol missing, key absent, or value overflows.
+    bool querySecureString(const char *key, char *out_buf, size_t buf_cap) const;
+
   private:
     void *(*resolver_new_)(void **) = nullptr;
     void (*resolver_delete_)(void *) = nullptr;
     ContentResolverCallResult (*resolver_call_)(void *, const char *, size_t, const char *, size_t,
                                                 const OptionStrSlice *, void *) = nullptr;
+    OptionRString (*secure_get_string_)(void *, const char *, size_t) = nullptr;
     void **runtime_slot_ = nullptr;
     const uint32_t *runtime_state_ = nullptr;
     bool ready_ = false;

@@ -128,6 +128,23 @@ class DartHeapReader {
         return loadUnaligned<int64_t>(object_ptr + tagged_offset);
     }
 
+    static void writeInt64FieldUnchecked(uintptr_t object_ptr, uint32_t tagged_offset,
+                                         int64_t value) {
+        memcpy(reinterpret_cast<void *>(object_ptr + tagged_offset), &value, sizeof(value));
+    }
+
+    bool readOneByteStringEquals(uintptr_t string_ptr, const char *expected) const {
+        if (!expected || readCid(string_ptr) != abi_.one_byte_string_cid) return false;
+        const uint32_t tagged_len = loadUnaligned<uint32_t>(string_ptr + abi_.string_length_offset);
+        if ((tagged_len & 1u) != 0) return false;
+        const size_t len = tagged_len >> 1;
+        const size_t expected_len = strlen(expected);
+        if (len != expected_len) return false;
+        if (len == 0) return true;
+        return memcmp(reinterpret_cast<const void *>(string_ptr + abi_.string_data_offset),
+                      expected, len) == 0;
+    }
+
     uintptr_t readClosureEntryPoint(uintptr_t closure_ptr) const {
         if (!isObject(closure_ptr)) return 0;
         return loadUnaligned<uintptr_t>(closure_ptr + abi_.closure_entry_offset);

@@ -19,7 +19,8 @@ internal object HookRegistry {
             HookFeature.SYSTEM_UI_WIFI_DISCONNECT -> SystemUiWifiDisconnectFeature.install(environment.installer, environment.logger, environment.classLoader)
             HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE -> SystemUiFocusNotificationClearFeature.install(environment.installer, environment.logger, environment.classLoader)
             HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
-            HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP ->
+            HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP,
+            HookFeature.MIUI_HOME_GESTURE_LINE_XIAOAI_MUTUAL ->
                 environment.logger.info("Handled by HYOS native entry (libunihook_native.so)")
             HookFeature.CASIO_WAC_GUEST_ADD_WATCH ->
                 NativeFeatureBridge.armAndLoad(feature.key, environment.logger)

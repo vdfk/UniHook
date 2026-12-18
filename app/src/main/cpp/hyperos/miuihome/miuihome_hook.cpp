@@ -21,11 +21,14 @@
 #include <unistd.h>
 
 extern "C" {
-__attribute__((visibility("hidden"))) void *unihook_dart_originals[4]{};
+__attribute__((visibility("hidden"))) void *unihook_dart_originals[7]{};
 void UniHookDartSlot0();
 void UniHookDartSlot1();
 void UniHookDartSlot2();
 void UniHookDartSlot3();
+void UniHookDartSlot4();
+void UniHookDartSlot5();
+void UniHookDartSlot6();
 }
 
 namespace unihook::miuihome {
@@ -39,6 +42,7 @@ constexpr char kConfigAuthority[] = "com.vdfk.unihook.native_config";
 constexpr char kConfigMethod[] = "get_features";
 constexpr char kOpenAospFeatureKey[] = "miui_home_open_aosp_settings";
 constexpr char kHeaderExpandFeatureKey[] = "miui_home_expand_header_settings_tap";
+constexpr char kGestureLineMutualFeatureKey[] = "miui_home_gesture_line_xiaoai_mutual";
 constexpr int64_t kConfigRefreshDebounceMs = 1000;
 constexpr char kSettingsPkg[] = "com.android.settings";
 constexpr char kSubSettingsCls[] = "com.android.settings.SubSettings";
@@ -49,6 +53,7 @@ constexpr uint32_t kFlagActivityNewTask = 0x10000000u;
 
 using DispatchMotionFn = uint64_t (*)(void *engine, void *motion_event, void *arg2, void *arg3,
                                       uint32_t arg4);
+using ReadNavLongPressVaFn = bool (*)();
 
 enum class EventKind : uint32_t { MenuBegin = 1, MenuEnd = 2, FireNow = 3 };
 
@@ -73,6 +78,7 @@ native::hyos::ContentResolverApi g_resolver_api{};
 native::hyos::TaskStackApi g_task_stack_api{};
 native::hyos::HapticApi g_haptic_api{};
 DispatchMotionFn g_original_dispatch_motion = nullptr;
+ReadNavLongPressVaFn g_original_read_nav_long_press_va = nullptr;
 
 std::atomic<pid_t> g_worker_pid{0};
 std::atomic<void *> g_launcher_handle{nullptr};
@@ -85,6 +91,8 @@ std::atomic<uint64_t> g_enabled_generation{0};
 std::atomic<uint64_t> g_fired_generation{0};
 std::atomic<bool> g_open_aosp_enabled{false};
 std::atomic<bool> g_header_expand_enabled{false};
+std::atomic<bool> g_gesture_line_mutual_enabled{false};
+std::atomic<bool> g_flags_primed{false};
 std::atomic<bool> g_config_refresh_requested{true};
 std::atomic<int64_t> g_last_config_refresh_ms{0};
 
@@ -241,18 +249,42 @@ void FireAospAppInfo(const MenuTaskInfo &task) {
     }
 }
 
+bool RefreshFeatureFlags();
+
+bool OnReadNavLongPressVoiceAssistant() {
+    const bool orig = g_original_read_nav_long_press_va();
+    if (!orig) return false;
+    if (!g_flags_primed.load(std::memory_order_acquire)) {
+        RefreshFeatureFlags();
+    }
+    if (!g_gesture_line_mutual_enabled.load(std::memory_order_acquire)) {
+        return true;
+    }
+    char value[64]{};
+    if (g_resolver_api.querySecureString("NavLongPress", value, sizeof(value)) &&
+        strcmp(value, "VoiceAssistant") == 0) {
+        return false;
+    }
+    return true;
+}
+
 bool RefreshFeatureFlags() {
     void *bundle = g_resolver_api.callBundle(kConfigAuthority, kConfigMethod);
     if (!bundle) return false;
     bool open_aosp = false;
     bool header_expand = false;
+    bool gesture_line_mutual = false;
     if (g_intent_api.readBundleBoolean(bundle, kOpenAospFeatureKey, open_aosp)) {
         g_open_aosp_enabled.store(open_aosp, std::memory_order_release);
     }
     if (g_intent_api.readBundleBoolean(bundle, kHeaderExpandFeatureKey, header_expand)) {
         g_header_expand_enabled.store(header_expand, std::memory_order_release);
     }
+    if (g_intent_api.readBundleBoolean(bundle, kGestureLineMutualFeatureKey, gesture_line_mutual)) {
+        g_gesture_line_mutual_enabled.store(gesture_line_mutual, std::memory_order_release);
+    }
     g_intent_api.dropBundle(bundle);
+    g_flags_primed.store(true, std::memory_order_release);
     g_last_config_refresh_ms.store(NowMonotonicMs(), std::memory_order_release);
     return true;
 }
@@ -288,10 +320,13 @@ bool InstallHooks(const native::LoadedLibraryInfo &launcher,
     g_launcher_base = launcher.base;
     g_dart_base = dart.base;
 
-    const native::InlineHookSpec specs[5] = {
+    const native::InlineHookSpec specs[9] = {
         {reinterpret_cast<void *>(launcher.base + candidate.dispatch_motion.rva),
          reinterpret_cast<void *>(OnDispatchPointerMotionEvent),
          reinterpret_cast<void **>(&g_original_dispatch_motion)},
+        {reinterpret_cast<void *>(launcher.base + candidate.read_nav_long_press_va.rva),
+         reinterpret_cast<void *>(OnReadNavLongPressVoiceAssistant),
+         reinterpret_cast<void **>(&g_original_read_nav_long_press_va)},
         {reinterpret_cast<void *>(dart.base + candidate.dart_hooks[kDartSlotMenuDown].rva),
          reinterpret_cast<void *>(UniHookDartSlot0), &unihook_dart_originals[kDartSlotMenuDown]},
         {reinterpret_cast<void *>(dart.base + candidate.dart_hooks[kDartSlotMenuUp].rva),
@@ -299,20 +334,32 @@ bool InstallHooks(const native::LoadedLibraryInfo &launcher,
         {reinterpret_cast<void *>(dart.base + candidate.dart_hooks[kDartSlotMenuClick].rva),
          reinterpret_cast<void *>(UniHookDartSlot2), &unihook_dart_originals[kDartSlotMenuClick]},
         {reinterpret_cast<void *>(dart.base + candidate.dart_hooks[kDartSlotHeaderLayout].rva),
-         reinterpret_cast<void *>(UniHookDartSlot3), &unihook_dart_originals[kDartSlotHeaderLayout]},
+         reinterpret_cast<void *>(UniHookDartSlot3),
+         &unihook_dart_originals[kDartSlotHeaderLayout]},
+        {reinterpret_cast<void *>(dart.base + candidate.dart_hooks[kDartSlotConfigItemDecode].rva),
+         reinterpret_cast<void *>(UniHookDartSlot4),
+         &unihook_dart_originals[kDartSlotConfigItemDecode]},
+        {reinterpret_cast<void *>(dart.base + candidate.dart_hooks[kDartSlotShortcutConflict].rva),
+         reinterpret_cast<void *>(UniHookDartSlot5),
+         &unihook_dart_originals[kDartSlotShortcutConflict]},
+        {reinterpret_cast<void *>(dart.base +
+                                  candidate.dart_hooks[kDartSlotStartXiaoAiService].rva),
+         reinterpret_cast<void *>(UniHookDartSlot6),
+         &unihook_dart_originals[kDartSlotStartXiaoAiService]},
     };
-    if (!native::NativeHookBackend::InstallGroup(specs, 5)) {
+    if (!native::NativeHookBackend::InstallGroup(specs, 9)) {
         __android_log_print(ANDROID_LOG_ERROR, kTag, "inline hook installation failed");
         return false;
     }
 
     __android_log_print(
         ANDROID_LOG_INFO, kTag,
-        "MiuiHome native hooks ready: launcher=%p dart=%p menu_cid=%u str_cid=%u hdr_cids=(%u,%u,%u,%u)",
+        "MiuiHome native hooks ready: launcher=%p dart=%p menu_cid=%u str_cid=%u hdr_cids=(%u,%u,%u,%u) cfg_cid=%u",
         reinterpret_cast<void *>(launcher.base), reinterpret_cast<void *>(dart.base),
         candidate.dart_layout.menu_state_cid, candidate.dart_abi.one_byte_string_cid,
         candidate.header_expand.row_cid, candidate.header_expand.flexible_cid,
-        candidate.header_expand.semantics_cid, candidate.header_expand.listener_cid);
+        candidate.header_expand.semantics_cid, candidate.header_expand.listener_cid,
+        candidate.gesture_line.config_item_cid);
     return true;
 }
 
@@ -468,6 +515,8 @@ void AfterFork() {
     g_fired_generation.store(0, std::memory_order_release);
     g_open_aosp_enabled.store(false, std::memory_order_release);
     g_header_expand_enabled.store(false, std::memory_order_release);
+    g_gesture_line_mutual_enabled.store(false, std::memory_order_release);
+    g_flags_primed.store(false, std::memory_order_release);
     g_config_refresh_requested.store(true, std::memory_order_release);
     g_last_config_refresh_ms.store(0, std::memory_order_release);
     g_ui_hold.cancel();
@@ -490,7 +539,7 @@ NativeOnModuleLoaded Init() {
 // Called synchronously from core/dart_observer.S with all registers preserved.
 // Strict invariants: NO allocation, NO logging, NO locks, NO Binder, NO Dart/VM re-entry.
 extern "C" __attribute__((visibility("hidden"))) int
-UniHookObserveDart(const uint64_t *regs, uint32_t slot) {
+UniHookObserveDart(uint64_t *regs, uint32_t slot) {
     using namespace unihook::miuihome;
     using unihook::native::dart::DartHeapReader;
 
@@ -504,6 +553,29 @@ UniHookObserveDart(const uint64_t *regs, uint32_t slot) {
         const uint64_t barrier_mask = regs[28] >> 32;
         TryExpandTaskHeaderListener(reader, static_cast<uintptr_t>(regs[29]), barrier_mask,
                                     g_profile.header_expand);
+        return 0;
+    }
+
+    if (slot == kDartSlotConfigItemDecode) {
+        if (!g_gesture_line_mutual_enabled.load(std::memory_order_acquire)) return 0;
+        const DartHeapReader reader{heap, null_obj, g_profile.dart_abi};
+        TryUnlockXiaoAiConfigItem(reader, static_cast<uintptr_t>(regs[0]), g_profile.gesture_line);
+        return 0;
+    }
+
+    if (slot == kDartSlotShortcutConflict) {
+        if (!g_gesture_line_mutual_enabled.load(std::memory_order_acquire)) return 0;
+        const DartHeapReader reader{heap, null_obj, g_profile.dart_abi};
+        return ShouldSuppressGestureLineConflict(reader, static_cast<uintptr_t>(regs[2]),
+                                                 static_cast<uintptr_t>(regs[3]))
+                   ? 1
+                   : 0;
+    }
+
+    if (slot == kDartSlotStartXiaoAiService) {
+        if (!g_gesture_line_mutual_enabled.load(std::memory_order_acquire)) return 0;
+        const DartHeapReader reader{heap, null_obj, g_profile.dart_abi};
+        TryRewriteXiaoAiVoiceLaunch(reader, regs, g_profile.gesture_line);
         return 0;
     }
 

@@ -42,7 +42,7 @@ class AppRegistryTest {
         assertEquals("在控制中心快捷弹窗中点击已连接 Wi-Fi 以断开连接", HookFeature.SYSTEM_UI_WIFI_DISCONNECT.description)
         assertEquals("允许清除焦点通知", HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE.title)
         assertEquals(
-            "为焦点通知添加可清除状态，点击清除所有消息时一并移除",
+            "为焦点通知附加可清除属性，在清除所有消息时同步清除",
             HookFeature.SYSTEM_UI_FOCUS_NOTIFICATION_CLEARABLE.description,
         )
     }
@@ -52,18 +52,24 @@ class AppRegistryTest {
             listOf(
                 HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
                 HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP,
+                HookFeature.MIUI_HOME_GESTURE_LINE_XIAOAI_MUTUAL,
             ),
             HookApp.MIUI_HOME.features,
         )
-        assertEquals("打开原生设置", HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS.title)
+        assertEquals("打开原生应用详情", HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS.title)
         assertEquals(
-            "长按最近任务卡片二级菜单的设置按钮打开原生设置",
+            "长按最近任务卡片展开菜单的设置按钮打开原生应用详情",
             HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS.description,
         )
         assertEquals("点击应用名打开设置", HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP.title)
         assertEquals(
-            "点击最近任务卡片上方的应用名进入应用详情页",
+            "点击最近任务卡片上方的应用名进入应用详情",
             HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP.description,
+        )
+        assertEquals("解锁手势提示线快捷功能", HookFeature.MIUI_HOME_GESTURE_LINE_XIAOAI_MUTUAL.title)
+        assertEquals(
+            "解除长按和双击手势中仅能分别设置为识屏和对话的限制",
+            HookFeature.MIUI_HOME_GESTURE_LINE_XIAOAI_MUTUAL.description,
         )
         assertNull(HookApp.channelLabel("com.miui.home"))
     }

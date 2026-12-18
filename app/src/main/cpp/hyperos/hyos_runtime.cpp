@@ -237,6 +237,8 @@ bool ContentResolverApi::resolve(void *dl_handle, uintptr_t launcher_base,
     ready_ = ResolveSymbol(resolver_new_, dl_handle, "content_resolver_new") &&
              ResolveSymbol(resolver_delete_, dl_handle, "content_resolver_delete") &&
              ResolveSymbol(resolver_call_, dl_handle, "content_resolver_operation_call");
+    secure_get_string_ = reinterpret_cast<decltype(secure_get_string_)>(
+        dlsym(dl_handle, "settings_secure_get_string"));
     return ready_;
 }
 
@@ -295,6 +297,31 @@ bool ContentResolverApi::queryBoolean(const IntentApi &intent_api, const char *a
     const bool found = intent_api.readBundleBoolean(bundle, key, out_value);
     intent_api.dropBundle(bundle);
     return found;
+}
+
+bool ContentResolverApi::querySecureString(const char *key, char *out_buf, size_t buf_cap) const {
+    if (!ready_ || !secure_get_string_ || !key || !out_buf || buf_cap == 0) return false;
+    out_buf[0] = '\0';
+    const uint32_t state = __atomic_load_n(runtime_state_, __ATOMIC_ACQUIRE);
+    void *rt = __atomic_load_n(runtime_slot_, __ATOMIC_ACQUIRE);
+    if (state != 0u || rt == nullptr) return false;
+
+    void *resolver = resolver_new_(runtime_slot_);
+    if (!resolver) return false;
+
+    OptionRString res = secure_get_string_(resolver, key, strlen(key));
+    resolver_delete_(resolver);
+
+    if ((res.tag & 1u) != 0) return false; // Option::None
+    const size_t len = res.value.length;
+    bool copied = false;
+    if (len < buf_cap && (len == 0 || res.value.data != nullptr)) {
+        if (len > 0) memcpy(out_buf, res.value.data, len);
+        out_buf[len] = '\0';
+        copied = true;
+    }
+    DropOwnedRString(res.value);
+    return copied;
 }
 
 bool TaskStackApi::resolve(void *dl_handle, uintptr_t launcher_base, const RuntimeLayout &layout) {
