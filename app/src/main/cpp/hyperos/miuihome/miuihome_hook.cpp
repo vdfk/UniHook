@@ -3,6 +3,7 @@
 #include "../../core/native_api.h"
 #include "../../core/native_hook_backend.h"
 #include "../../core/process_util.h"
+#include "../../core/safe_mode_guard.h"
 #include "../hyos_runtime.h"
 #include "menu_hold_state.h"
 #include "miuihome_resolver.h"
@@ -14,6 +15,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/syscall.h>
@@ -40,6 +42,10 @@ constexpr char kLauncherLib[] = "libapp_launcher.so";
 constexpr char kDartLib[] = "libapp.so";
 constexpr char kConfigAuthority[] = "com.vdfk.unihook.native_config";
 constexpr char kConfigMethod[] = "get_features";
+constexpr char kReportSafeModeMethod[] = "report_safe_mode_miui_home";
+constexpr char kSafeModeEnabledKey[] = "safe_mode_enabled";
+constexpr char kSafeModeEpochBitPrefix[] = "safe_mode_miui_home_epoch_b";
+constexpr uint32_t kSafeModeEpochBitCount = 16u;
 constexpr char kOpenAospFeatureKey[] = "miui_home_open_aosp_settings";
 constexpr char kHeaderExpandFeatureKey[] = "miui_home_expand_header_settings_tap";
 constexpr char kGestureLineMutualFeatureKey[] = "miui_home_gesture_line_xiaoai_mutual";
@@ -92,9 +98,18 @@ std::atomic<uint64_t> g_fired_generation{0};
 std::atomic<bool> g_open_aosp_enabled{false};
 std::atomic<bool> g_header_expand_enabled{false};
 std::atomic<bool> g_gesture_line_mutual_enabled{false};
+std::atomic<bool> g_safe_mode_enabled{true};
+std::atomic<uint32_t> g_safe_mode_remote_epoch{0};
 std::atomic<bool> g_flags_primed{false};
 std::atomic<bool> g_config_refresh_requested{true};
 std::atomic<int64_t> g_last_config_refresh_ms{0};
+
+// Safe mode guard state (accessed only on WorkerThread during startup/disarm).
+char g_guard_path[512]{};
+int64_t g_guard_module_fp = 0;
+int64_t g_guard_target_fp = 0;
+uint32_t g_guard_armed_epoch = 0;
+bool g_guard_armed = false;
 
 // Owning Dart UI thread state (only accessed on owning Dart thread).
 std::atomic<uintptr_t> g_owner_thread{0};
@@ -115,6 +130,62 @@ int64_t NowMonotonicMs() {
     timespec ts{};
     syscall(SYS_clock_gettime, CLOCK_MONOTONIC, &ts);
     return static_cast<int64_t>(ts.tv_sec) * 1000 + static_cast<int64_t>(ts.tv_nsec) / 1000000;
+}
+
+int64_t NowWallMs() {
+    timespec ts{};
+    syscall(SYS_clock_gettime, CLOCK_REALTIME, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000 + static_cast<int64_t>(ts.tv_nsec) / 1000000;
+}
+
+int64_t ComputeSelfModuleFingerprint() {
+    Dl_info info{};
+    if (dladdr(reinterpret_cast<const void *>(&Init), &info) == 0 || !info.dli_fname) {
+        __android_log_print(ANDROID_LOG_WARN, kTag,
+                            "SafeMode: dladdr failed for self module; fingerprint=0");
+        return 0;
+    }
+    const int64_t fp = native::safemode::ComputeFileFingerprint(info.dli_fname);
+    if (fp == 0) {
+        __android_log_print(ANDROID_LOG_WARN, kTag,
+                            "SafeMode: stat failed for module path '%s'; fingerprint=0",
+                            info.dli_fname);
+    }
+    return fp;
+}
+
+void ReadSafeModeFromBundle(void *bundle, bool &safe_mode_enabled, uint32_t &remote_epoch) {
+    bool enabled = true;
+    if (g_intent_api.readBundleBoolean(bundle, kSafeModeEnabledKey, enabled)) {
+        safe_mode_enabled = enabled;
+    } else {
+        safe_mode_enabled = true;
+    }
+    uint32_t epoch = 0u;
+    for (uint32_t bit = 0u; bit < kSafeModeEpochBitCount; ++bit) {
+        char key[48]{};
+        snprintf(key, sizeof(key), "%s%u", kSafeModeEpochBitPrefix, bit);
+        bool bit_val = false;
+        if (g_intent_api.readBundleBoolean(bundle, key, bit_val) && bit_val) {
+            epoch |= (1u << bit);
+        }
+    }
+    remote_epoch = epoch;
+}
+
+bool QuerySafeModeConfig(bool &safe_mode_enabled, uint32_t &remote_epoch) {
+    void *bundle = g_resolver_api.callBundle(kConfigAuthority, kConfigMethod);
+    if (!bundle) return false;
+    ReadSafeModeFromBundle(bundle, safe_mode_enabled, remote_epoch);
+    g_intent_api.dropBundle(bundle);
+    g_safe_mode_enabled.store(safe_mode_enabled, std::memory_order_release);
+    g_safe_mode_remote_epoch.store(remote_epoch, std::memory_order_release);
+    return true;
+}
+
+void ReportSafeModeTrip() {
+    void *reply = g_resolver_api.callBundle(kConfigAuthority, kReportSafeModeMethod);
+    if (reply) g_intent_api.dropBundle(reply);
 }
 
 void WakeWorker() {
@@ -283,6 +354,11 @@ bool RefreshFeatureFlags() {
     if (g_intent_api.readBundleBoolean(bundle, kGestureLineMutualFeatureKey, gesture_line_mutual)) {
         g_gesture_line_mutual_enabled.store(gesture_line_mutual, std::memory_order_release);
     }
+    bool safe_mode_enabled = true;
+    uint32_t remote_epoch = 0u;
+    ReadSafeModeFromBundle(bundle, safe_mode_enabled, remote_epoch);
+    g_safe_mode_enabled.store(safe_mode_enabled, std::memory_order_release);
+    g_safe_mode_remote_epoch.store(remote_epoch, std::memory_order_release);
     g_intent_api.dropBundle(bundle);
     g_flags_primed.store(true, std::memory_order_release);
     g_last_config_refresh_ms.store(NowMonotonicMs(), std::memory_order_release);
@@ -320,6 +396,89 @@ bool InstallHooks(const native::LoadedLibraryInfo &launcher,
     g_launcher_base = launcher.base;
     g_dart_base = dart.base;
 
+    // Safe Mode preflight before installing any inline hooks.
+    g_guard_path[0] = '\0';
+    g_guard_armed = false;
+    g_guard_module_fp = ComputeSelfModuleFingerprint();
+    g_guard_target_fp = native::safemode::ComputeFileFingerprint(dart.path);
+    if (g_guard_target_fp == 0) {
+        __android_log_print(ANDROID_LOG_WARN, kTag,
+                            "SafeMode: stat failed for target path '%s'; fingerprint=0",
+                            dart.path);
+    }
+    const bool has_guard_path = native::safemode::ResolvePackageGuardPath(
+        kLauncherProcess, getuid(), g_guard_path, sizeof(g_guard_path));
+    if (has_guard_path) {
+        const int64_t now_wall = NowWallMs();
+        const auto inspect = native::safemode::InspectGuard(
+            g_guard_path, g_guard_module_fp, g_guard_target_fp, now_wall);
+        bool config_ok = false;
+        bool safe_mode_enabled = true;
+        uint32_t remote_epoch = inspect.reset_epoch;
+        if (inspect.state == native::safemode::InspectState::Unreadable) {
+            __android_log_print(ANDROID_LOG_WARN, kTag,
+                                "SafeMode: guard unreadable at '%s'; proceeding unprotected",
+                                g_guard_path);
+        } else if (inspect.state == native::safemode::InspectState::Tripped ||
+                   inspect.state == native::safemode::InspectState::Corrupt) {
+            // Wait briefly for HyperOS Runtime so we can check whether the user disabled Safe Mode
+            // or bumped reset_epoch after Safe Mode was already anchored. Fail-closed if unreachable.
+            for (unsigned attempt = 0; attempt < 100; ++attempt) {
+                if (QuerySafeModeConfig(safe_mode_enabled, remote_epoch)) {
+                    config_ok = true;
+                    break;
+                }
+                timespec pause{0, 50 * 1000 * 1000};
+                nanosleep(&pause, nullptr);
+            }
+        } else {
+            config_ok = QuerySafeModeConfig(safe_mode_enabled, remote_epoch);
+        }
+
+        const auto decision = native::safemode::ResolvePreflight(
+            g_guard_path, inspect, config_ok, safe_mode_enabled, remote_epoch, g_guard_module_fp,
+            g_guard_target_fp, NowWallMs());
+        if (decision.action == native::safemode::PreflightAction::SkipHooksTripped) {
+            if (decision.config_unreachable) {
+                __android_log_print(ANDROID_LOG_WARN, kTag,
+                                    "SafeMode tripped and config unreachable; skipping native hooks");
+            } else {
+                if (decision.should_report) {
+                    ReportSafeModeTrip();
+                }
+                __android_log_print(
+                    ANDROID_LOG_ERROR, kTag,
+                    "SafeMode active for %s (state=%d unconfirmed_boots=%u epoch=%u); skipping all native hooks",
+                    kLauncherProcess, static_cast<int>(inspect.state), decision.unconfirmed_boots,
+                    decision.armed_epoch);
+            }
+            return false;
+        }
+        if (decision.action == native::safemode::PreflightAction::ProceedArmed) {
+            g_guard_armed_epoch = decision.armed_epoch;
+            g_guard_armed = true;
+            if (decision.reset_accepted) {
+                __android_log_print(ANDROID_LOG_INFO, kTag,
+                                    "SafeMode reset accepted (epoch=%u); re-arming guard",
+                                    g_guard_armed_epoch);
+            }
+        } else {
+            if (decision.cleared_disabled) {
+                __android_log_print(ANDROID_LOG_INFO, kTag,
+                                    "SafeMode disabled by user; clearing guard");
+            } else if (decision.write_failed) {
+                __android_log_print(
+                    ANDROID_LOG_WARN, kTag,
+                    "SafeMode: failed to persist guard at '%s'; proceeding unprotected",
+                    g_guard_path);
+            }
+        }
+    } else {
+        __android_log_print(ANDROID_LOG_WARN, kTag,
+                            "SafeMode: could not resolve user_de guard path for %s; proceeding unprotected",
+                            kLauncherProcess);
+    }
+
     const native::InlineHookSpec specs[9] = {
         {reinterpret_cast<void *>(launcher.base + candidate.dispatch_motion.rva),
          reinterpret_cast<void *>(OnDispatchPointerMotionEvent),
@@ -348,6 +507,11 @@ bool InstallHooks(const native::LoadedLibraryInfo &launcher,
          &unihook_dart_originals[kDartSlotStartXiaoAiService]},
     };
     if (!native::NativeHookBackend::InstallGroup(specs, 9)) {
+        if (g_guard_armed && g_guard_path[0] != '\0') {
+            native::safemode::DisarmGuard(g_guard_path, g_guard_armed_epoch, g_guard_module_fp,
+                                          g_guard_target_fp, NowWallMs());
+            g_guard_armed = false;
+        }
         __android_log_print(ANDROID_LOG_ERROR, kTag, "inline hook installation failed");
         return false;
     }
@@ -401,11 +565,39 @@ void *WorkerThread(void *) {
         nanosleep(&pause, nullptr);
     }
 
+    if (g_guard_armed && !g_safe_mode_enabled.load(std::memory_order_acquire) &&
+        g_guard_path[0] != '\0') {
+        native::safemode::ClearGuard(g_guard_path);
+        g_guard_armed = false;
+    }
+    const int64_t disarm_deadline_ms =
+        g_guard_armed ? (NowMonotonicMs() + native::safemode::kDefaultHealthyDelayMs) : 0;
+
     bool hold_active = false;
     WorkerEvent pending_hold{};
     uint64_t last_fired_gen = 0;
 
     while (g_worker_pid.load(std::memory_order_acquire) == getpid()) {
+        if (g_guard_armed && NowMonotonicMs() >= disarm_deadline_ms) {
+            const uint32_t latest_epoch =
+                g_flags_primed.load(std::memory_order_acquire)
+                    ? g_safe_mode_remote_epoch.load(std::memory_order_acquire)
+                    : g_guard_armed_epoch;
+            if (!g_safe_mode_enabled.load(std::memory_order_acquire)) {
+                native::safemode::ClearGuard(g_guard_path);
+                __android_log_print(ANDROID_LOG_INFO, kTag,
+                                    "SafeMode guard cleared after disable");
+            } else if (native::safemode::DisarmGuard(g_guard_path, latest_epoch, g_guard_module_fp,
+                                                     g_guard_target_fp, NowWallMs())) {
+                __android_log_print(ANDROID_LOG_INFO, kTag,
+                                    "SafeMode guard disarmed after healthy uptime");
+            } else {
+                __android_log_print(ANDROID_LOG_WARN, kTag,
+                                    "SafeMode guard disarm write failed");
+            }
+            g_guard_armed = false;
+        }
+
         if (g_config_refresh_requested.exchange(false, std::memory_order_acq_rel)) {
             RefreshFeatureFlags();
         }
@@ -463,7 +655,11 @@ void *WorkerThread(void *) {
             }
         }
 
-        const int timeout_ms = hold_active ? 10 : -1;
+        int timeout_ms = hold_active ? 10 : -1;
+        if (g_guard_armed && !hold_active) {
+            const int64_t remaining = disarm_deadline_ms - NowMonotonicMs();
+            timeout_ms = remaining <= 0 ? 0 : static_cast<int>(remaining > 60000 ? 60000 : remaining);
+        }
         pollfd pfd{fd, POLLIN, 0};
         poll(&pfd, 1, timeout_ms);
         uint64_t drain = 0;
@@ -516,6 +712,13 @@ void AfterFork() {
     g_open_aosp_enabled.store(false, std::memory_order_release);
     g_header_expand_enabled.store(false, std::memory_order_release);
     g_gesture_line_mutual_enabled.store(false, std::memory_order_release);
+    g_safe_mode_enabled.store(true, std::memory_order_release);
+    g_safe_mode_remote_epoch.store(0, std::memory_order_release);
+    g_guard_path[0] = '\0';
+    g_guard_module_fp = 0;
+    g_guard_target_fp = 0;
+    g_guard_armed_epoch = 0;
+    g_guard_armed = false;
     g_flags_primed.store(false, std::memory_order_release);
     g_config_refresh_requested.store(true, std::memory_order_release);
     g_last_config_refresh_ms.store(0, std::memory_order_release);

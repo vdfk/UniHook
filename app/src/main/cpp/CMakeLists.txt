@@ -22,6 +22,7 @@ add_library(unihook_core_resolver STATIC
     core/dart_aot.cpp
     core/elf_resolver.cpp
     core/process_util.cpp
+    core/safe_mode_guard.cpp
 )
 target_compile_features(unihook_core_resolver PUBLIC cxx_std_17)
 target_compile_definitions(unihook_core_resolver PRIVATE XZ_USE_CRC64)

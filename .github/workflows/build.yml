@@ -52,6 +52,13 @@ jobs:
           keyPassword=$KEY_PASSWORD
           EOF
 
+      - name: Run native host unit tests
+        run: |
+          cmake -S app/src/main/cpp -B build/native-host-tests
+          cmake --build build/native-host-tests --target unihook_miuihome_test unihook_casiowac_test
+          ./build/native-host-tests/unihook_miuihome_test
+          ./build/native-host-tests/unihook_casiowac_test
+
       - name: Run unit tests and build release APK
         run: ./gradlew :app:testDebugUnitTest :app:assembleRelease
 

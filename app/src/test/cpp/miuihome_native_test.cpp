@@ -1,3 +1,4 @@
+#include "../../main/cpp/core/safe_mode_guard.h"
 #include "../../main/cpp/hyperos/miuihome/gesture_line_xiaoai.h"
 #include "../../main/cpp/hyperos/miuihome/header_tap_expander.h"
 #include "../../main/cpp/hyperos/miuihome/menu_hold_state.h"
@@ -9,6 +10,8 @@
 #include <string.h>
 #include <string>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 using namespace unihook::miuihome;
 using namespace unihook::native::elf;
@@ -388,11 +391,222 @@ void TestApkResolution(const char *apk_path) {
 
 } // namespace
 
+void TestSafeModeGuard() {
+    using namespace unihook::native::safemode;
+    const char *tmp_root = getenv("TMPDIR");
+    if (!tmp_root || tmp_root[0] == '\0') tmp_root = "/tmp";
+    char dir_tmpl[192]{};
+    snprintf(dir_tmpl, sizeof(dir_tmpl), "%s/unihook_guard_test_XXXXXX", tmp_root);
+    char *dir = mkdtemp(dir_tmpl);
+    assert(dir != nullptr);
+    char path[256]{};
+    snprintf(path, sizeof(path), "%s/.unihook_guard", dir);
+
+    assert(InspectGuard(path, 10, 100, 1000).state == InspectState::Missing);
+    assert(ArmGuard(path, 0, 10, 100, 1000) == 1u);
+    assert(InspectGuard(path, 10, 100, 2000).state == InspectState::Clean);
+    assert(ArmGuard(path, 0, 10, 100, 3000) == 2u);
+    assert(InspectGuard(path, 10, 100, 4000).state == InspectState::Tripped);
+
+    assert(MarkTripped(path, 0, 10, 100, 4000, 2u));
+    const auto tripped = InspectGuard(path, 10, 100, 900000);
+    assert(tripped.state == InspectState::Tripped);
+    assert(tripped.safe_mode_active);
+    assert(tripped.reset_epoch == 0u);
+
+    // Version change resets stale trip.
+    const auto upgraded = InspectGuard(path, 11, 100, 900000);
+    assert(upgraded.state == InspectState::Clean);
+    assert(upgraded.version_changed);
+
+    // Disarm resets counter and starts a fresh crash window on the next crash burst.
+    assert(DisarmGuard(path, 1, 10, 100, 1000));
+    const auto clean = InspectGuard(path, 10, 100, 11000);
+    assert(clean.state == InspectState::Clean);
+    assert(clean.unconfirmed_boots == 0u);
+    assert(clean.window_start_ms == 0);
+    assert(clean.reset_epoch == 1u);
+    // Two crashes 3s apart starting at t=41s must trip at t=47s rather than inheriting t=1s.
+    assert(ArmGuard(path, 1, 10, 100, 41000) == 1u);
+    assert(ArmGuard(path, 1, 10, 100, 44000) == 2u);
+    assert(InspectGuard(path, 10, 100, 47000).state == InspectState::Tripped);
+
+    // Boot 1 with unavailable config (epoch=0), Boot 2 with real remote_epoch=5 must keep count=2.
+    assert(ClearGuard(path));
+    const auto s1 = ResolvePreflight(path, InspectGuard(path, 10, 100, 1000),
+                                     /*config_ok=*/false, true, 0u, 10, 100, 1000);
+    assert(s1.action == PreflightAction::ProceedArmed && s1.unconfirmed_boots == 1u);
+    const auto s2 = ResolvePreflight(path, InspectGuard(path, 10, 100, 2000),
+                                     /*config_ok=*/true, true, 5u, 10, 100, 2000);
+    assert(s2.action == PreflightAction::ProceedArmed && s2.unconfirmed_boots == 2u);
+    const auto s3 = ResolvePreflight(path, InspectGuard(path, 10, 100, 3000),
+                                     /*config_ok=*/true, true, 5u, 10, 100, 3000);
+    assert(s3.action == PreflightAction::SkipHooksTripped && s3.should_report && s3.armed_epoch == 5u);
+
+    // Threshold reached while config is unreachable persists unanchored trip across window expiry
+    // and anchors remote_epoch once config recovers without falsely treating it as a reset.
+    assert(ClearGuard(path));
+    assert(ArmGuard(path, 0, 10, 100, 1000) == 1u);
+    assert(ArmGuard(path, 0, 10, 100, 2000) == 2u);
+    const auto offline_trip = ResolvePreflight(path, InspectGuard(path, 10, 100, 3000),
+                                               /*config_ok=*/false, true, 0u, 10, 100, 3000);
+    assert(offline_trip.action == PreflightAction::SkipHooksTripped);
+    assert(offline_trip.config_unreachable && !offline_trip.should_report);
+    // After 45s window expires (t=50s), guard must STILL be tripped and NOT reset by epoch=5.
+    const auto expired_insp = InspectGuard(path, 10, 100, 50000);
+    assert(expired_insp.state == InspectState::Tripped);
+    assert(expired_insp.safe_mode_active && !expired_insp.epoch_anchored);
+    const auto anchor_dec = ResolvePreflight(path, expired_insp, /*config_ok=*/true, true, 5u,
+                                             10, 100, 50000);
+    assert(anchor_dec.action == PreflightAction::SkipHooksTripped);
+    assert(anchor_dec.should_report && anchor_dec.armed_epoch == 5u);
+    // Only a subsequent bump to epoch=6 exits Safe Mode.
+    const auto anchored_insp = InspectGuard(path, 10, 100, 51000);
+    assert(anchored_insp.safe_mode_active && anchored_insp.epoch_anchored &&
+           anchored_insp.reset_epoch == 5u);
+    const auto after_reset = ResolvePreflight(path, anchored_insp, /*config_ok=*/true, true, 6u,
+                                              10, 100, 51000);
+    assert(after_reset.action == PreflightAction::ProceedArmed && after_reset.reset_accepted);
+
+    // Corrupt guard fails closed even with non-zero remote epoch until reset.
+    FILE *fp = fopen(path, "wb");
+    assert(fp != nullptr);
+    const char garbage[4] = {'b', 'a', 'd', '!'};
+    assert(fwrite(garbage, 1, sizeof(garbage), fp) == sizeof(garbage));
+    fclose(fp);
+    const auto corrupt = InspectGuard(path, 10, 100, 12000);
+    assert(corrupt.state == InspectState::Corrupt);
+    const auto corrupt_dec = ResolvePreflight(path, corrupt, /*config_ok=*/true,
+                                              /*safe_mode_enabled=*/true, /*remote_epoch=*/3u,
+                                              10, 100, 12000);
+    assert(corrupt_dec.action == PreflightAction::SkipHooksTripped);
+    assert(corrupt_dec.should_report);
+    assert(corrupt_dec.armed_epoch == 3u);
+    // Still tripped at epoch 3.
+    const auto anchored_corrupt = InspectGuard(path, 10, 100, 13000);
+    assert(anchored_corrupt.state == InspectState::Tripped);
+    assert(anchored_corrupt.safe_mode_active);
+    assert(anchored_corrupt.reset_epoch == 3u);
+    const auto still_tripped = ResolvePreflight(path, anchored_corrupt, true, true, 3u, 10, 100, 13000);
+    assert(still_tripped.action == PreflightAction::SkipHooksTripped);
+    // Bumping epoch to 4 exits Safe Mode and re-arms.
+    const auto reset_dec = ResolvePreflight(path, anchored_corrupt, true, true, 4u, 10, 100, 14000);
+    assert(reset_dec.action == PreflightAction::ProceedArmed);
+    assert(reset_dec.reset_accepted);
+    assert(reset_dec.armed_epoch == 4u);
+    assert(reset_dec.unconfirmed_boots == 1u);
+
+    // Epoch mismatch before tripping (unprimed epoch=0 -> remote_epoch=5) must NOT bypass threshold.
+    assert(ClearGuard(path));
+    const auto b1_insp = InspectGuard(path, 10, 100, 20000);
+    const auto b1 = ResolvePreflight(path, b1_insp, /*config_ok=*/false, true, 0u, 10, 100, 20000);
+    assert(b1.action == PreflightAction::ProceedArmed && b1.unconfirmed_boots == 1u);
+    const auto b2_insp = InspectGuard(path, 10, 100, 21000);
+    const auto b2 = ResolvePreflight(path, b2_insp, /*config_ok=*/false, true, 0u, 10, 100, 21000);
+    assert(b2.action == PreflightAction::ProceedArmed && b2.unconfirmed_boots == 2u);
+    const auto b3_insp = InspectGuard(path, 10, 100, 22000);
+    assert(b3_insp.state == InspectState::Tripped && !b3_insp.safe_mode_active);
+    // Remote config unavailable -> fail-closed without reporting.
+    const auto b3_unreach = ResolvePreflight(path, b3_insp, /*config_ok=*/false, true, 5u, 10, 100, 22000);
+    assert(b3_unreach.action == PreflightAction::SkipHooksTripped);
+    assert(b3_unreach.config_unreachable && !b3_unreach.should_report);
+    // Remote config reachable with remote_epoch=5 != file epoch 0 -> still trips & anchors epoch 5.
+    const auto b3_trip = ResolvePreflight(path, b3_insp, /*config_ok=*/true, true, 5u, 10, 100, 22000);
+    assert(b3_trip.action == PreflightAction::SkipHooksTripped);
+    assert(b3_trip.should_report && b3_trip.armed_epoch == 5u);
+    // Next boot with remote_epoch=6 exits Safe Mode.
+    const auto b4_insp = InspectGuard(path, 10, 100, 23000);
+    assert(b4_insp.safe_mode_active && b4_insp.reset_epoch == 5u);
+    const auto b4_reset = ResolvePreflight(path, b4_insp, true, true, 6u, 10, 100, 23000);
+    assert(b4_reset.action == PreflightAction::ProceedArmed && b4_reset.reset_accepted);
+    // Disabling Safe Mode clears the guard.
+    const auto b5_insp = InspectGuard(path, 10, 100, 24000);
+    const auto b5_off = ResolvePreflight(path, b5_insp, true, /*safe_mode_enabled=*/false, 6u, 10, 100, 24000);
+    assert(b5_off.action == PreflightAction::ProceedUnprotected && b5_off.cleared_disabled);
+    assert(InspectGuard(path, 10, 100, 25000).state == InspectState::Missing);
+
+    // Corrupt guard whose replacement write fails unlinks bad file and fails open.
+    fp = fopen(path, "wb");
+    assert(fp != nullptr);
+    assert(fwrite(garbage, 1, sizeof(garbage), fp) == sizeof(garbage));
+    fclose(fp);
+    char tmp_dir[300]{};
+    snprintf(tmp_dir, sizeof(tmp_dir), "%s.tmp", path);
+    assert(mkdir(tmp_dir, 0700) == 0);
+    const auto corrupt_unwritable = InspectGuard(path, 10, 100, 26000);
+    assert(corrupt_unwritable.state == InspectState::Corrupt);
+    const auto unwritable_dec = ResolvePreflight(path, corrupt_unwritable, true, true, 7u, 10, 100, 26000);
+    assert(unwritable_dec.action == PreflightAction::ProceedUnprotected);
+    assert(unwritable_dec.write_failed);
+    assert(InspectGuard(path, 10, 100, 27000).state == InspectState::Missing);
+    rmdir(tmp_dir);
+
+    // Unreadable guard (directory instead of regular file) proceeds unprotected immediately.
+    const auto unreadable = InspectGuard(dir, 10, 100, 28000);
+    assert(unreadable.state == InspectState::Unreadable);
+    const auto unreadable_dec = ResolvePreflight(dir, unreadable, false, true, 0u, 10, 100, 28000);
+    assert(unreadable_dec.action == PreflightAction::ProceedUnprotected);
+
+    // Empty (0-byte) guard file is treated as Corrupt and anchors on preflight.
+    fp = fopen(path, "wb");
+    assert(fp != nullptr);
+    fclose(fp);
+    const auto empty_insp = InspectGuard(path, 10, 100, 29000);
+    assert(empty_insp.state == InspectState::Corrupt);
+    const auto empty_dec = ResolvePreflight(path, empty_insp, true, true, 1u, 10, 100, 29000);
+    assert(empty_dec.action == PreflightAction::SkipHooksTripped && empty_dec.should_report);
+
+    // Exact 45s boundary (inclusive) and clock rollback (now_ms < window_start_ms -> fresh window).
+    assert(ClearGuard(path));
+    assert(ArmGuard(path, 0, 10, 100, 10000) == 1u);
+    assert(ArmGuard(path, 0, 10, 100, 20000) == 2u);
+    // Clock rollback to t=5000 does not trip and resets window to count=1.
+    assert(InspectGuard(path, 10, 100, 5000).state == InspectState::Clean);
+    assert(ArmGuard(path, 0, 10, 100, 5000) == 1u);
+    assert(ArmGuard(path, 0, 10, 100, 15000) == 2u);
+    // Exactly 5000 + 45000 = 50000 trips Safe Mode.
+    assert(InspectGuard(path, 10, 100, 50000).state == InspectState::Tripped);
+
+    // Reset epoch wrap-around (65535 -> 0) and isolation between two guard files.
+    assert(ClearGuard(path));
+    char other_path[256]{};
+    snprintf(other_path, sizeof(other_path), "%s/.unihook_guard_other", dir);
+    assert(ArmGuard(path, 65535u, 10, 100, 60000) == 1u);
+    assert(ArmGuard(path, 65535u, 10, 100, 61000) == 2u);
+    const auto wrap_trip = ResolvePreflight(path, InspectGuard(path, 10, 100, 62000),
+                                            true, true, 65535u, 10, 100, 62000);
+    assert(wrap_trip.action == PreflightAction::SkipHooksTripped && wrap_trip.armed_epoch == 65535u);
+    // Other guard file stays completely independent.
+    assert(ArmGuard(other_path, 0u, 10, 200, 62000) == 1u);
+    assert(ClearGuard(other_path));
+    // Wrapping epoch 65535 -> 0 exits Safe Mode.
+    const auto wrap_reset = ResolvePreflight(path, InspectGuard(path, 10, 100, 63000),
+                                             true, true, 0u, 10, 100, 63000);
+    assert(wrap_reset.action == PreflightAction::ProceedArmed && wrap_reset.reset_accepted &&
+           wrap_reset.armed_epoch == 0u);
+
+    // Fingerprint resolves APK!/entry paths by statting the container APK prefix.
+    fp = fopen(path, "wb");
+    assert(fp != nullptr);
+    assert(fwrite(garbage, 1, sizeof(garbage), fp) == sizeof(garbage));
+    fclose(fp);
+    char apk_entry[320]{};
+    snprintf(apk_entry, sizeof(apk_entry), "%s!/lib/arm64-v8a/libapp.so", path);
+    assert(ComputeFileFingerprint(path) != 0);
+    assert(ComputeFileFingerprint(apk_entry) != 0);
+    assert(ComputeFileFingerprint(apk_entry) != ComputeFileFingerprint(path));
+
+    assert(ClearGuard(path));
+    assert(InspectGuard(path, 10, 100, 64000).state == InspectState::Missing);
+    rmdir(dir);
+}
+
 int main(int argc, char **argv) {
     TestMotionMoveGuard();
     TestMenuUiHoldState();
     TestHeaderTapExpander();
     TestGestureLineXiaoAiMutual();
+    TestSafeModeGuard();
     for (int i = 1; i < argc; ++i) {
         TestApkResolution(argv[i]);
     }

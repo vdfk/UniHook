@@ -4,8 +4,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import com.vdfk.unihook.config.NativeConfigStore
+import com.vdfk.unihook.config.SafeModeStatus
 import com.vdfk.unihook.core.HookApp
 import com.vdfk.unihook.core.HookFeature
+import com.vdfk.unihook.core.SafeModePolicy
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
 import java.util.concurrent.atomic.AtomicBoolean
@@ -89,6 +91,7 @@ data class ModuleState(
     val groups: List<AppGroup> = emptyList(),
     val scope: Set<String> = emptySet(),
     val features: Map<String, Boolean> = emptyMap(),
+    val safeMode: SafeModeStatus = SafeModeStatus(),
     val ui: UiPreferences = UiPreferences(),
     val error: String? = null,
 ) {
@@ -114,7 +117,12 @@ class UniHookRepository(context: Context) {
     private val serviceRefreshRequests = Channel<Unit>(Channel.CONFLATED)
     private val catalogRefreshRequests = Channel<Unit>(Channel.CONFLATED)
     private val initialCheckSettled = AtomicBoolean(false)
-    private val mutable = MutableStateFlow(ModuleState(ui = readUi()))
+    private val mutable = MutableStateFlow(
+        ModuleState(
+            ui = readUi(),
+            safeMode = NativeConfigStore.readSafeModeStatus(appContext),
+        ),
+    )
     val state = mutable.asStateFlow()
 
     @Volatile private var service: XposedService? = null
@@ -124,6 +132,9 @@ class UniHookRepository(context: Context) {
     fun connect() {
         check(!connected) { "Framework listener is already registered" }
         connected = true
+        NativeConfigStore.addChangeListener {
+            mutable.update { it.copy(safeMode = NativeConfigStore.readSafeModeStatus(appContext)) }
+        }
         worker.launch {
             for (ignored in serviceRefreshRequests) {
                 serviceMutex.withLock { refreshServiceLocked() }
@@ -198,7 +209,34 @@ class UniHookRepository(context: Context) {
                 if (remote) {
                     val preferences = active.getRemotePreferences(HookApp.PREFERENCES)
                     features = HookFeature.entries.associate { it.key to preferences.getBoolean(it.key, false) }
-                    NativeConfigStore.sync(appContext, features)
+                    val localSafeMode = NativeConfigStore.isSafeModeEnabled(appContext)
+                    val effectiveSafeMode = if (preferences.contains(SafeModePolicy.KEY_SAFE_MODE_ENABLED)) {
+                        preferences.getBoolean(
+                            SafeModePolicy.KEY_SAFE_MODE_ENABLED,
+                            SafeModePolicy.DEFAULT_SAFE_MODE_ENABLED,
+                        )
+                    } else {
+                        preferences.edit()
+                            .putBoolean(SafeModePolicy.KEY_SAFE_MODE_ENABLED, localSafeMode)
+                            .commit()
+                        localSafeMode
+                    }
+                    val syncedEpochs = mutableMapOf<String, Int>()
+                    for (target in SafeModePolicy.activeTargets) {
+                        val key = target.resetEpochKey()
+                        val localEpoch = NativeConfigStore.getResetEpoch(appContext, target.packageName)
+                        val remoteEpoch = preferences.getInt(key, 0) and SafeModePolicy.EPOCH_MASK
+                        if (localEpoch != remoteEpoch) {
+                            preferences.edit().putInt(key, localEpoch).commit()
+                        }
+                        syncedEpochs[target.packageName] = localEpoch
+                    }
+                    NativeConfigStore.sync(
+                        context = appContext,
+                        features = features,
+                        safeModeEnabled = effectiveSafeMode,
+                        resetEpochs = syncedEpochs,
+                    )
                 } else {
                     error = "当前框架未提供远程配置，请更新 LSPosed"
                 }
@@ -210,6 +248,7 @@ class UniHookRepository(context: Context) {
             hasService = active != null,
             initialCheckSettled = settled,
         )
+        NativeConfigStore.pruneStaleTrippedTargets(appContext)
         mutable.update { current ->
             current.copy(
                 activation = activation,
@@ -218,6 +257,7 @@ class UniHookRepository(context: Context) {
                 groups = catalog.groups(current.installed, scope),
                 scope = scope,
                 features = features,
+                safeMode = NativeConfigStore.readSafeModeStatus(appContext),
                 error = error,
             )
         }
@@ -255,14 +295,105 @@ class UniHookRepository(context: Context) {
         }
     }
 
+    suspend fun setSafeModeEnabled(enabled: Boolean) = withContext(Dispatchers.IO) {
+        serviceMutex.withLock {
+            val active = checkNotNull(service) { "尚未连接 LSPosed" }
+            check(active.frameworkProperties and XposedService.PROP_CAP_REMOTE != 0L) { "框架不支持远程配置" }
+            val preferences = active.getRemotePreferences(HookApp.PREFERENCES)
+            val previous = preferences.getBoolean(
+                SafeModePolicy.KEY_SAFE_MODE_ENABLED,
+                SafeModePolicy.DEFAULT_SAFE_MODE_ENABLED,
+            )
+            if (!preferences.edit().putBoolean(SafeModePolicy.KEY_SAFE_MODE_ENABLED, enabled).commit()) {
+                // RemotePreferences mutates its in-memory cache before the Binder write; restore it.
+                preferences.edit().putBoolean(SafeModePolicy.KEY_SAFE_MODE_ENABLED, previous).commit()
+                error("保存安全模式开关失败，请检查 LSPosed 连接")
+            }
+            if (!NativeConfigStore.setSafeModeEnabled(appContext, enabled)) {
+                preferences.edit().putBoolean(SafeModePolicy.KEY_SAFE_MODE_ENABLED, previous).commit()
+                error("保存本地安全模式配置失败，请重试")
+            }
+            mutable.update { it.copy(safeMode = NativeConfigStore.readSafeModeStatus(appContext)) }
+        }
+    }
+
+    suspend fun resetSafeMode(packageName: String) = withContext(Dispatchers.IO) {
+        require(SafeModePolicy.isProtected(packageName)) { "未受安全模式保护的目标：$packageName" }
+        serviceMutex.withLock {
+            val currentEpoch = NativeConfigStore.getResetEpoch(appContext, packageName)
+            val nextEpoch = SafeModePolicy.nextEpoch(currentEpoch)
+            val active = service
+            val hasRemote = active != null && (active.frameworkProperties and XposedService.PROP_CAP_REMOTE != 0L)
+            if (packageName == SafeModePolicy.SYSTEM_UI_PACKAGE) {
+                check(hasRemote) { "尚未连接 LSPosed，无法同步系统界面的解除状态" }
+            }
+            var remotePreferences: android.content.SharedPreferences? = null
+            var remotePreviousEpoch = currentEpoch
+            if (active != null && (active.frameworkProperties and XposedService.PROP_CAP_REMOTE != 0L)) {
+                val preferences = active.getRemotePreferences(HookApp.PREFERENCES)
+                val key = SafeModePolicy.resetEpochKeyFor(packageName)
+                remotePreviousEpoch = preferences.getInt(key, currentEpoch)
+                if (!preferences.edit().putInt(key, nextEpoch).commit()) {
+                    // Restore RemotePreferences local cache before failing without touching NativeConfigStore.
+                    preferences.edit().putInt(key, remotePreviousEpoch).commit()
+                    error("同步安全模式解除状态失败，请检查 LSPosed 连接")
+                }
+                remotePreferences = preferences
+            }
+            if (!NativeConfigStore.clearTrippedWithEpoch(appContext, packageName, nextEpoch)) {
+                remotePreferences?.edit()
+                    ?.putInt(SafeModePolicy.resetEpochKeyFor(packageName), remotePreviousEpoch)
+                    ?.commit()
+                error("保存本地安全模式解除状态失败，请重试")
+            }
+            mutable.update { it.copy(safeMode = NativeConfigStore.readSafeModeStatus(appContext)) }
+        }
+    }
+
+    suspend fun resetAllSafeMode() = withContext(Dispatchers.IO) {
+        serviceMutex.withLock {
+            val active = checkNotNull(service) { "尚未连接 LSPosed" }
+            check(active.frameworkProperties and XposedService.PROP_CAP_REMOTE != 0L) { "框架不支持远程配置" }
+            val preferences = active.getRemotePreferences(HookApp.PREFERENCES)
+            val previousEpochs = mutableMapOf<String, Int>()
+            val nextEpochs = mutableMapOf<String, Int>()
+            val remoteEditor = preferences.edit()
+            for (target in SafeModePolicy.activeTargets) {
+                val key = target.resetEpochKey()
+                val currentEpoch = NativeConfigStore.getResetEpoch(appContext, target.packageName)
+                val nextEpoch = SafeModePolicy.nextEpoch(currentEpoch)
+                previousEpochs[target.packageName] = preferences.getInt(key, currentEpoch)
+                nextEpochs[target.packageName] = nextEpoch
+                remoteEditor.putInt(key, nextEpoch)
+            }
+            if (!remoteEditor.commit()) {
+                val rollback = preferences.edit()
+                for ((pkg, prev) in previousEpochs) {
+                    rollback.putInt(SafeModePolicy.resetEpochKeyFor(pkg), prev)
+                }
+                rollback.commit()
+                error("同步安全模式重置状态失败，请检查 LSPosed 连接")
+            }
+            for ((pkg, nextEpoch) in nextEpochs) {
+                if (!NativeConfigStore.clearTrippedWithEpoch(appContext, pkg, nextEpoch)) {
+                    val rollback = preferences.edit()
+                    for ((rollbackPkg, prev) in previousEpochs) {
+                        rollback.putInt(SafeModePolicy.resetEpochKeyFor(rollbackPkg), prev)
+                    }
+                    rollback.commit()
+                    error("保存本地安全模式重置状态失败，请重试")
+                }
+            }
+            mutable.update { it.copy(safeMode = NativeConfigStore.readSafeModeStatus(appContext)) }
+        }
+    }
+
     suspend fun updateScope(selected: Set<String>) = withContext(Dispatchers.IO) {
         val active = checkNotNull(service) { "尚未连接 LSPosed" }
         val allowed = catalogMutex.withLock { catalog.installed() }.map { it.packageName }.toSet()
         require(selected.all { it in allowed && it in HookApp.supportedPackages })
         try {
             val existing = active.scope.toSet()
-            val removed = existing.intersect(HookApp.supportedPackages) - selected
-            if (removed.isNotEmpty()) active.removeScope(removed.toList())
             val added = selected - existing
             if (added.isNotEmpty()) withTimeout(120_000) {
                 suspendCancellableCoroutine { continuation ->
@@ -277,6 +408,12 @@ class UniHookRepository(context: Context) {
                     })
                 }
             }
+            val afterAdd = active.scope.toSet()
+            check(added.all { it in afterAdd }) {
+                "部分新增作用域未获批准，已保留原有作用域"
+            }
+            val removed = existing.intersect(HookApp.supportedPackages) - selected
+            if (removed.isNotEmpty()) active.removeScope(removed.toList())
             check(active.scope.toSet().intersect(allowed) == selected) {
                 "部分作用域未获批准，列表已更新为 LSPosed 的实际结果"
             }

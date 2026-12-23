@@ -20,8 +20,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -31,6 +33,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +61,13 @@ fun ScopeDialog(
     var selected by remember(targetPackages) {
         mutableStateOf(confirmed.intersect(targetPackages))
     }
+    var wasBusy by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) {
+        if (wasBusy && !busy) {
+            selected = confirmed.intersect(targetPackages)
+        }
+        wasBusy = busy
+    }
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -68,7 +78,7 @@ fun ScopeDialog(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (targets.isEmpty()) {
                     Text(
-                        text = "尚未安装支持的目标应用。",
+                        text = "尚未安装支持的目标应用",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -209,6 +219,48 @@ fun ErrorDialog(
         confirmButton = {
             Button(onClick = onDismiss) {
                 Text("确定")
+            }
+        },
+    )
+}
+
+@Composable
+fun DisableSafeModeDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(28.dp),
+        icon = {
+            Icon(
+                imageVector = Icons.Rounded.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+            )
+        },
+        title = { Text("关闭安全模式？") },
+        text = {
+            Text(
+                text = "关闭后，若系统界面或系统桌面因兼容问题发生连续崩溃，模块将不再自动暂停 Hook。可能导致界面反复闪退或无法正常操作等严重问题",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消")
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+            ) {
+                Text("关闭")
             }
         },
     )

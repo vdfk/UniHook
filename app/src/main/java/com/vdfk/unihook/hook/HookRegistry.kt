@@ -11,6 +11,18 @@ import com.vdfk.unihook.hook.systemui.SystemUiWifiDisconnectFeature
 
 /** Feature implementations stay out of the UI's metadata registry. */
 internal object HookRegistry {
+    /**
+     * Returns false for pure-native HYOS features whose hooks and Safe Mode guard are owned
+     * exclusively by `libunihook_native.so`, preventing dual Java/native guard contention.
+     */
+    fun isJavaHandled(feature: HookFeature): Boolean = when (feature) {
+        HookFeature.MIUI_HOME_OPEN_AOSP_SETTINGS,
+        HookFeature.MIUI_HOME_EXPAND_HEADER_SETTINGS_TAP,
+        HookFeature.MIUI_HOME_GESTURE_LINE_XIAOAI_MUTUAL -> false
+
+        else -> true
+    }
+
     fun install(feature: HookFeature, environment: HookEnvironment) {
         when (feature) {
             HookFeature.EDGE_CRX -> EdgeCrxFeature(environment).install(environment.classLoader)

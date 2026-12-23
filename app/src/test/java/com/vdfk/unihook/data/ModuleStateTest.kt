@@ -11,6 +11,8 @@ class ModuleStateTest {
         assertEquals(ActivationState.CHECKING, state.activation)
         assertFalse(state.connected)
         assertFalse(state.catalogLoaded)
+        assertTrue(state.safeMode.enabled)
+        assertTrue(state.safeMode.trippedTargets.isEmpty())
     }
 
     @Test fun activationResolveHandlesCheckingActiveAndInactive() {

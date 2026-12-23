@@ -59,6 +59,7 @@ fun AppsTab(
     onRestart: () -> Unit,
     onManageScope: () -> Unit,
     onOpenApp: (HookApp) -> Unit,
+    onResetSafeMode: (String) -> Unit,
 ) {
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
@@ -101,7 +102,11 @@ fun AppsTab(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             item(key = "hero") {
-                StatusHeroCard(state = state)
+                StatusHeroCard(
+                    state = state,
+                    isBusy = isBusy,
+                    onResetSafeMode = onResetSafeMode,
+                )
                 Spacer(Modifier.height(14.dp))
             }
 
@@ -113,6 +118,7 @@ fun AppsTab(
             }
 
             if (state.groups.isNotEmpty()) {
+                val trippedPackages = state.safeMode.trippedTargets.mapTo(mutableSetOf()) { it.packageName }
                 item(key = "section-apps") {
                     SectionHeader(title = "作用域应用")
                     Spacer(Modifier.height(6.dp))
@@ -126,6 +132,7 @@ fun AppsTab(
                         index = index,
                         count = state.groups.size,
                         group = group,
+                        safeModeActive = group.targets.any { it.packageName in trippedPackages },
                         onClick = { onOpenApp(group.app) },
                     )
                 }
@@ -146,6 +153,7 @@ private fun AppGroupRow(
     index: Int,
     count: Int,
     group: AppGroup,
+    safeModeActive: Boolean,
     onClick: () -> Unit,
 ) {
     SegmentedCard(
@@ -174,9 +182,16 @@ private fun AppGroupRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val channelLabels = group.targets.mapNotNull { it.channelLabel }
-                if (channelLabels.isNotEmpty()) {
+                if (safeModeActive || channelLabels.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (safeModeActive) {
+                            ChannelBadge(
+                                label = "安全模式",
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                            )
+                        }
                         channelLabels.forEach { label ->
                             ChannelBadge(label = label)
                         }
@@ -224,7 +239,7 @@ private fun EmptyScopeCard(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "选择已安装的目标应用加入作用域后即可管理功能开关。",
+                text = "选择已安装的目标应用加入作用域后即可管理功能开关",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

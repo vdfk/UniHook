@@ -11,6 +11,7 @@ public final class HookLogger {
         this.context = context;
     }
     public void info(String message) { module.log(Log.INFO, "UniHook", context + ": " + message); }
+    public void error(String message) { module.log(Log.ERROR, "UniHook", context + ": " + message); }
     public void error(String message, Throwable error) {
         module.log(Log.ERROR, "UniHook", context + ": " + message, error);
     }

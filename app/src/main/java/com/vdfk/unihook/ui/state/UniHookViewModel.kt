@@ -26,14 +26,19 @@ sealed interface BusyAction {
     data object Restart : BusyAction
     data class OpenCrx(val packageName: String) : BusyAction
     data object HiddenIcon : BusyAction
+    data object SafeModeToggle : BusyAction
+    data class SafeModeReset(val packageName: String) : BusyAction
+    data object SafeModeResetAll : BusyAction
 }
 
 data class UniHookUiState(
     val busy: BusyAction? = null,
     val pendingFeatures: Map<String, Boolean> = emptyMap(),
     val pendingHiddenIcon: Boolean? = null,
+    val pendingSafeModeEnabled: Boolean? = null,
     val showScopeDialog: Boolean = false,
     val showRestartDialog: Boolean = false,
+    val showDisableSafeModeDialog: Boolean = false,
     val restartAppScope: HookApp? = null,
     val errorMessage: String? = null,
 ) {
@@ -72,6 +77,64 @@ class UniHookViewModel(
 
     fun dismissError() {
         _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun onSafeModeToggleRequested(enabled: Boolean) {
+        if (_uiState.value.isBusy) return
+        if (enabled) {
+            commitSafeModeEnabled(true)
+        } else {
+            _uiState.update { it.copy(showDisableSafeModeDialog = true) }
+        }
+    }
+
+    fun dismissDisableSafeModeDialog() {
+        if (_uiState.value.busy == BusyAction.SafeModeToggle) return
+        _uiState.update { it.copy(showDisableSafeModeDialog = false) }
+    }
+
+    fun confirmDisableSafeMode() {
+        if (_uiState.value.isBusy) return
+        _uiState.update { it.copy(showDisableSafeModeDialog = false) }
+        commitSafeModeEnabled(false)
+    }
+
+    private fun commitSafeModeEnabled(enabled: Boolean) {
+        if (_uiState.value.isBusy) return
+        _uiState.update {
+            it.copy(
+                busy = BusyAction.SafeModeToggle,
+                pendingSafeModeEnabled = enabled,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                repository.setSafeModeEnabled(enabled)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _uiState.update { it.copy(errorMessage = error.message ?: "操作失败") }
+            } finally {
+                _uiState.update { it.copy(busy = null, pendingSafeModeEnabled = null) }
+            }
+        }
+    }
+
+    fun resetSafeMode(packageName: String) {
+        runAction(
+            action = BusyAction.SafeModeReset(packageName),
+        ) {
+            repository.resetSafeMode(packageName)
+        }
+    }
+
+    fun resetAllSafeMode() {
+        runAction(
+            action = BusyAction.SafeModeResetAll,
+            successMessage = "已重置安全模式状态",
+        ) {
+            repository.resetAllSafeMode()
+        }
     }
 
     fun toggleFeature(feature: HookFeature, enabled: Boolean) {

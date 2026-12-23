@@ -48,6 +48,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.vdfk.unihook.core.HookApp
 import com.vdfk.unihook.data.ModuleState
+import com.vdfk.unihook.ui.state.BusyAction
 import com.vdfk.unihook.ui.state.UniHookUiState
 import kotlinx.coroutines.launch
 
@@ -74,6 +75,9 @@ fun HomeScreen(
     onOpenApp: (HookApp) -> Unit,
     onOpenAppearance: () -> Unit,
     onHiddenIconChange: (Boolean) -> Unit,
+    onSafeModeToggle: (Boolean) -> Unit,
+    onResetSafeMode: (String) -> Unit,
+    onResetAllSafeMode: () -> Unit,
 ) {
     val pagerState = rememberPagerState(
         initialPage = initialTab.coerceIn(0, HomeTabs.lastIndex),
@@ -137,15 +141,22 @@ fun HomeScreen(
                         onRestart = onRestart,
                         onManageScope = onManageScope,
                         onOpenApp = onOpenApp,
+                        onResetSafeMode = onResetSafeMode,
                     )
 
                     else -> SettingsTab(
                         preferences = moduleState.ui,
+                        safeMode = moduleState.safeMode,
+                        remoteAvailable = moduleState.remoteAvailable,
                         pendingHiddenIcon = uiState.pendingHiddenIcon,
+                        pendingSafeModeEnabled = uiState.pendingSafeModeEnabled,
                         isBusy = uiState.isBusy,
+                        isResettingSafeMode = uiState.busy == BusyAction.SafeModeResetAll,
                         bottomPadding = contentBottomPadding,
                         onOpenAppearance = onOpenAppearance,
                         onHiddenIconChange = onHiddenIconChange,
+                        onSafeModeToggle = onSafeModeToggle,
+                        onResetAllSafeMode = onResetAllSafeMode,
                     )
                 }
             }

@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vdfk.unihook.core.HookApp
 import com.vdfk.unihook.data.AppSorter
+import com.vdfk.unihook.ui.components.DisableSafeModeDialog
 import com.vdfk.unihook.ui.components.ErrorDialog
 import com.vdfk.unihook.ui.components.RestartDialog
 import com.vdfk.unihook.ui.components.ScopeDialog
@@ -66,6 +67,9 @@ fun UniHookApp(viewModel: UniHookViewModel) {
                         onOpenApp = { app -> navigator.push(UniHookRoute.Detail(app.name)) },
                         onOpenAppearance = { navigator.push(UniHookRoute.Appearance) },
                         onHiddenIconChange = viewModel::setHiddenIcon,
+                        onSafeModeToggle = viewModel::onSafeModeToggleRequested,
+                        onResetSafeMode = viewModel::resetSafeMode,
+                        onResetAllSafeMode = viewModel::resetAllSafeMode,
                     )
 
                     is UniHookRoute.Detail -> {
@@ -131,6 +135,13 @@ fun UniHookApp(viewModel: UniHookViewModel) {
                 busy = uiState.busy == BusyAction.Restart,
                 onDismiss = viewModel::dismissRestartDialog,
                 onRestart = viewModel::restartTargets,
+            )
+        }
+
+        if (uiState.showDisableSafeModeDialog) {
+            DisableSafeModeDialog(
+                onDismiss = viewModel::dismissDisableSafeModeDialog,
+                onConfirm = viewModel::confirmDisableSafeMode,
             )
         }
 
