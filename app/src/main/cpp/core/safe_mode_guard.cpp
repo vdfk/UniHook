@@ -372,12 +372,12 @@ bool ResolvePackageGuardPath(const char *package_name, uint32_t uid, char *out_p
     // Stick strictly to device-protected (user_de) storage so pre-unlock Direct Boot and
     // post-unlock sessions always read and write the same single guard file.
     char dir_buf[384]{};
-    const char *templates[2] = {
-        "/data/user_de/%u/%s/cache",
-        "/data/user_de/%u/%s",
-    };
-    for (const char *tmpl : templates) {
-        const int n = snprintf(dir_buf, sizeof(dir_buf), tmpl, user_id, package_name);
+    for (int i = 0; i < 2; ++i) {
+        const int n = (i == 0)
+                          ? snprintf(dir_buf, sizeof(dir_buf), "/data/user_de/%u/%s/cache",
+                                     user_id, package_name)
+                          : snprintf(dir_buf, sizeof(dir_buf), "/data/user_de/%u/%s", user_id,
+                                     package_name);
         if (n <= 0 || static_cast<size_t>(n) >= sizeof(dir_buf)) continue;
         if (TryWritableDir(dir_buf)) {
             const int p = snprintf(out_path, out_cap, "%s/.unihook_guard", dir_buf);

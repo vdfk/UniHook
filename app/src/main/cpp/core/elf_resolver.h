@@ -6,6 +6,7 @@
 #include <set>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <string>
 #include <string_view>
 #include <unordered_map>
